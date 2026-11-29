@@ -4,6 +4,14 @@ Torwart-Statistik fürs iPad. Pro Wurf erfasst du die Abwurfposition auf dem Fel
 
 Die App ist eine reine Web-App ohne Server. Sie läuft auf GitHub Pages, lässt sich auf dem iPad zum Home-Bildschirm hinzufügen und funktioniert danach auch offline.
 
+## Neu in Version 1.2
+
+- **3D-Tor für Außenwürfe:** Bei Linksaußen und Rechtsaußen zeigt die Erfassung das Tor schräg aus Sicht der Werferin, mit kurzer und langer Ecke. Auf dem Feld erscheint der sichtbare Torwinkel in Grad. Die Auswertung hat die Karte „Außenwürfe in 3D“ mit den Ansichten „Sicht Werferin“, „Schräg“ und „Von oben“ (seitlich ziehen dreht das Tor) und eine Tabelle Tore je Ecke und Höhe.
+- **Neue Situationen:** „1vs1“ und „Schlag-Hüftwurf“ unter dem Feld, kombinierbar mit jeder Position.
+- **Rückgängig in Schritten:** Jeder Tap auf „Rückgängig“ nimmt nur den letzten Schritt zurück. Nach dem Speichern holt er den Wurf mit allen Eingaben zurück, danach Torzone, Werferin, Situation und Position einzeln.
+- **Grafik als Bild:** „Als Bild“ in der Auswertung erstellt ein PNG mit Feld, Wurfbild, 3D-Tor und Kennzahlen. „Bild speichern“ öffnet auf dem iPad das Teilen-Menü mit „Bild sichern“ (Fotos).
+- **Excel pro Position:** „Excel“ erstellt eine .xlsx-Datei mit den Blättern Positionen, Werferinnen je Position, Torzonen und Alle Würfe. Bild und Excel folgen den Filtern der Auswertung.
+
 ## Überblick
 
 Die App bekommt eine eigene Adresse auf GitHub Pages. Auf dem iPad startest du sie dann wie eine normale App vom Home-Bildschirm, auch ohne Internet in der Halle. Die Einrichtung dauert etwa 20 Minuten und geht am einfachsten an einem Computer.
