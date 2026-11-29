@@ -1,4 +1,4 @@
-/* Handball Scoring App 1.0.0 */
+/* Handball Scoring App 1.2.0 */
 (function(){
 'use strict';
 
@@ -8,7 +8,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp
 const clone = o => JSON.parse(JSON.stringify(o));
 const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const PCT = ' %';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.2.0';
 // Inside claude.ai the viewer provides cloud storage; as a stand-alone web app everything stays on the device.
 const IN_CLAUDE = !!(window.claude && typeof window.claude.use === 'function');
 const LOCAL_STATE = IN_CLAUDE ? 'local' : 'device';
@@ -105,7 +105,8 @@ const S = {
   view: 'capture', sel: {}, lastId: null, addOpen: false, edit: null, pzAvail: [], restoreMsg: '',
   f: {h:'all', k:'all'}, sv: 'all', pn: null, pz: null, scope: 'game',
   sheet: false, confirmDel: null, csv: null,
-  sync: 'boot', remoteDone: false, formTouched: false
+  sync: 'boot', remoteDone: false, formTouched: false,
+  w3: {side: null, view: 'schraeg', rot: {}}, pref3d: true, undo: [], pic: null, picBusy: false
 };
 const SYNC_TEXT = {
   device:'Auf diesem Gerät gespeichert',
@@ -128,7 +129,7 @@ function normGame(g){
     const z = s.z === '7M' || s.z === 'KM' ? s.z : zoneOf(x, y);
     const gz = v2 && Number.isInteger(s.gz) && s.gz >= 0 && s.gz < NCELL && s.r !== 'M' ? s.gz : null;
     return {id:String(s.id), t:+s.t || 0, h: s.h === 2 ? 2 : 1, k: s.k == null ? null : String(s.k), x, y, z,
-      n: Number.isInteger(s.n) ? s.n : null, gz, oz: s.r === 'M' && Number.isInteger(s.oz) && s.oz >= 0 && s.oz < OZN.length ? s.oz : null, r: s.r, gs: !!s.gs};
+      n: Number.isInteger(s.n) ? s.n : null, gz, oz: s.r === 'M' && Number.isInteger(s.oz) && s.oz >= 0 && s.oz < OZN.length ? s.oz : null, r: s.r, gs: !!s.gs, ev: !!s.ev, sh: !!s.sh};
   }) : [];
   return {
     v:3, id:String(g.id), opp:String(g.opp || 'Gegner').slice(0, 40), date:String(g.date || ''),
@@ -268,6 +269,7 @@ function renderMain(){
   viewKey = key;
   if (!g) renderEmpty();
   else if (S.view === 'stats'){ renderStats(g); revealPick(); } else renderCapture(g);
+  drawFigs(main);
   for (const [k, t] of keep){ const n = main.querySelector(`[data-scroll="${k}"]`); if (n) n.scrollTop = t; }
 }
 
@@ -282,6 +284,564 @@ function renderEmpty(){
 }
 
 /* o: {id, shots, mode:'cap'|'heat'|'player', zs, half, sel, lastId, focusN, pz} */
+/* ================= 3D goal for wing shots =================
+   Metres. X = across (left / right as seen from the court), Y = up, Z = from the goal line into the court.
+   Plain SVG with a small perspective camera: follows the app's colours and stays tappable. */
+const WINGZ = ['LA', 'RA'];
+const isWing = z => z === 'LA' || z === 'RA';
+const REL_H = 1.9;                                   // ball release height
+const DEG = Math.PI / 180;
+// zones outside the goal (as OZN): x0, x1, y0, y1
+const OZ3 = [[-1.95,-0.65,2.12,2.6],[-0.65,0.65,2.12,2.6],[0.65,1.95,2.12,2.6],[-1.95,-1.62,0,2.08],[1.62,1.95,0,2.08]];
+const V3 = {
+  sub:(a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]],
+  dot:(a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2],
+  cross:(a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]],
+  norm:a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0]/l, a[1]/l, a[2]/l]; }
+};
+function camLook(eye, target, fov){
+  const fw = V3.norm(V3.sub(target, eye)), rt = V3.norm(V3.cross(fw, [0, 1, 0])), up = V3.cross(rt, fw), f = 1 / Math.tan(fov * DEG / 2);
+  return {eye, f, p(q){ const d = V3.sub(q, eye), z = V3.dot(d, fw); return [f * V3.dot(d, rt) / z, -f * V3.dot(d, up) / z, z]; }};
+}
+function camOrbit(th, ph, R, fov){
+  return camLook([R * Math.sin(th * DEG) * Math.cos(ph * DEG), 1 + R * Math.sin(ph * DEG), R * Math.cos(th * DEG) * Math.cos(ph * DEG)], [0, 1, 0], fov);
+}
+const azim = (x, z) => Math.atan2(x, z) / DEG;      // 0 = straight in front of the goal
+// visible goal angle from a throwing point on the floor (degrees): between the lines to both posts
+function shotAngle(x, z){ const ax = -1.5 - x, bx = 1.5 - x; return Math.acos(Math.max(-1, Math.min(1, (ax * bx + z * z) / (Math.hypot(ax, z) * Math.hypot(bx, z))))) / DEG; }
+// near ("kurze") corner = the half of the goal on the shooter's side
+const nearCol = (c, side) => side === 'LA' ? c <= 2 : c >= 3;
+function jit(id){ let h = 2166136261; for (const ch of String(id)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); h >>>= 0; return [(h % 1000) / 500 - 1, ((h >>> 12) % 1000) / 500 - 1]; }
+function target3(s){
+  const j = jit(s.id);
+  if (s.r !== 'M' && s.gz != null){ const c = s.gz % 6, r = Math.floor(s.gz / 6); return [-1.25 + c * 0.5 + j[0] * 0.12, 2 - (r + 0.5) * 2 / 3 + j[1] * 0.16, 0]; }
+  if (s.r === 'M' && s.oz != null){ const z = OZ3[s.oz]; return [(z[0] + z[1]) / 2 + j[0] * (s.oz < 3 ? 0.35 : 0.04), (z[2] + z[3]) / 2 + j[1] * (s.oz < 3 ? 0.1 : 0.55), 0]; }
+  return null;
+}
+function arc3(a, b, n){   // ball path: straight line in plan, slight lift in the middle
+  const pts = [];
+  for (let i = 0; i <= n; i++){ const t = i / n; pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t + 0.35 * 4 * t * (1 - t), a[2] + (b[2] - a[2]) * t]); }
+  return pts;
+}
+function dLine(r){            // 6 m / 9 m line: quarter circles around the posts + straight part
+  const pts = [];
+  for (let a = 0; a <= 90; a += 5){ const x = -1.5 - r * Math.cos(a * DEG); if (x >= -10) pts.push([x, 0, r * Math.sin(a * DEG)]); }
+  for (let a = 90; a >= 0; a -= 5){ const x = 1.5 + r * Math.cos(a * DEG); if (x <= 10) pts.push([x, 0, r * Math.sin(a * DEG)]); }
+  return pts;
+}
+
+// o: {w, h, view:'werf'|'schraeg'|'tw'|'cap', side, shots, rel:[x,z] (capture), selGz, hist, th, ph}
+function scene3d(o){
+  const W = o.w, H = o.h, side = o.side || 'LA';
+  const rels = o.shots.map(s => [s.x / 10, s.y / 10]);
+  const rp = o.rel || (rels.length ? [rels.reduce((a, r) => a + r[0], 0) / rels.length, rels.reduce((a, r) => a + r[1], 0) / rels.length] : [side === 'RA' ? 8.4 : -8.4, 2.6]);
+  const thS = azim(rp[0], rp[1]), dist = Math.hypot(rp[0], rp[1]);
+  // camera presets; all of them orbit around the goal, so a sideways drag turns any of them
+  let orbit, fitRel = false;
+  if (o.view === 'cap'){ const mx = W < 300 ? 24 : 32; orbit = [Math.max(-mx, Math.min(mx, thS * 0.42)), 11, 7, 36]; }   // small box: turn less, zones stay tappable
+  else if (o.view === 'werf'){ const R = dist + 1.8; orbit = [thS, Math.asin(Math.min(0.9, 0.55 / R)) / DEG, R, 30]; }
+  else if (o.view === 'oben'){ orbit = [thS * 0.3, 58, 12, 38]; fitRel = true; }
+  else orbit = [thS * 0.6, 18, 7.5, 36];
+  if (o.th != null){ orbit[0] = o.th; orbit[1] = o.ph; }
+  const cam = camOrbit(orbit[0], orbit[1], orbit[2], orbit[3]);
+  o.orbit = orbit;
+
+  // fit what matters into the box
+  const fit = [[-1.95, 0, 0], [1.95, 0, 0], [-1.95, 2.6, 0], [1.95, 2.6, 0]];
+  if (o.view !== 'cap') fit.push([-1.5, 0, -1], [1.5, 0, -1], [-1.5, 2, -0.8], [1.5, 2, -0.8]);   // capture: the goal mouth fills the box
+  if (fitRel) for (const r of rels.concat([rp])) fit.push([r[0], 0, r[1]]);
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const q of fit){ const p = cam.p(q); if (p[2] < 0.3) continue; x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  const pad = o.view === 'cap' ? 10 : o.view === 'schraeg' ? Math.max(26, W * 0.09) : 24;
+  const sc = Math.min((W - 2 * pad) / Math.max(1e-6, x1 - x0), (H - 2 * pad) / Math.max(1e-6, y1 - y0));
+  const ox = W / 2 - sc * (x0 + x1) / 2, oy = H / 2 - sc * (y0 + y1) / 2 + (o.view === 'cap' ? 4 : 0);
+  const P = q => { const p = cam.p(q); return p[2] < 0.25 ? null : [ox + sc * p[0], oy + sc * p[1], p[2]]; };
+  const pxw = (q, m) => { const p = cam.p(q); return p[2] < 0.25 ? 0 : sc * cam.f * m / p[2]; };   // metres → pixels at that depth
+  const fx = n => n.toFixed(1);
+  const pts = ps => ps.map(p => fx(p[0]) + ',' + fx(p[1])).join(' ');
+  const out = [];
+  const polyline = (ps3, cls) => {   // clipped at the camera
+    let d = '', open = false;
+    for (const q of ps3){ const p = P(q); if (!p){ open = false; continue; } d += (open ? 'L' : 'M') + fx(p[0]) + ',' + fx(p[1]); open = true; }
+    return d ? `<path class="${cls}" d="${d}"/>` : '';
+  };
+  const poly = (ps3, attrs) => { const ps = ps3.map(P); if (ps.some(p => !p)) return null; return {d: ps.reduce((a, p) => a + p[2], 0) / ps.length, s: `<polygon points="${pts(ps)}" ${attrs}/>`, c: ps.reduce((a, p) => [a[0] + p[0] / ps.length, a[1] + p[1] / ps.length], [0, 0]), area: Math.abs(ps.reduce((a, p, i) => { const q = ps[(i + 1) % ps.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2}; };
+
+  // floor: goal area, lines
+  out.push(`<rect class="g3-floor" width="${W}" height="${H}"/>`);
+  const D6 = dLine(6), dArea = poly([[-7.5, 0, 0], ...D6, [7.5, 0, 0]], 'class="g3-area"');
+  if (dArea) out.push(dArea.s);
+  out.push(polyline(D6, 'g3-line'), polyline(dLine(9), 'g3-line g3-dash'), polyline([[-10, 0, 0], [10, 0, 0]], 'g3-line'),
+    polyline([[-10, 0, 0], [-10, 0, 16]], 'g3-line'), polyline([[10, 0, 0], [10, 0, 16]], 'g3-line'), polyline([[-0.5, 0, 7], [0.5, 0, 7]], 'g3-line'));
+
+  // angle wedge from the (average) throwing point to both posts
+  if (o.view === 'oben' || o.view === 'schraeg'){
+    const wd = poly([[rp[0], 0.01, rp[1]], [-1.5, 0.01, 0], [1.5, 0.01, 0]], 'class="g3-wedge np"');
+    if (wd) out.push(wd.s);
+    for (const s of o.shots){ const p = P([s.x / 10, 0, s.y / 10]); if (p) out.push(`<circle class="g3-foot ${s.r} np" cx="${fx(p[0])}" cy="${fx(p[1])}" r="${fx(Math.max(2.5, Math.min(6, pxw([s.x / 10, 0, s.y / 10], 0.16))))}"/>`); }
+  }
+
+  // faces: net + zones, painted back to front
+  const faces = [];
+  const netA = 'class="g3-net np"';
+  [[[-1.5, 0, -1], [1.5, 0, -1], [1.5, 2, -0.8], [-1.5, 2, -0.8]], [[-1.5, 0, 0], [-1.5, 0, -1], [-1.5, 2, -0.8], [-1.5, 2, 0]],
+   [[1.5, 0, 0], [1.5, 0, -1], [1.5, 2, -0.8], [1.5, 2, 0]], [[-1.5, 2, 0], [1.5, 2, 0], [1.5, 2, -0.8], [-1.5, 2, -0.8]]].forEach(q => { const f = poly(q, netA); if (f) faces.push(f); });
+  const cells = Array.from({length: NCELL}, (_, i) => agg(o.shots.filter(s => s.gz === i)));
+  const maxG = Math.max(1, ...cells.map(c => c.g));
+  for (let i = 0; i < NCELL; i++){
+    const c = i % 6, r = Math.floor(i / 6), xa = -1.5 + c * 0.5, ya = 2 - r * 2 / 3;
+    const q = [[xa, ya, 0], [xa + 0.5, ya, 0], [xa + 0.5, ya - 2 / 3, 0], [xa, ya - 2 / 3, 0]];
+    let attrs;
+    if (o.view === 'cap') attrs = `class="g3-z tap${o.selGz === i ? ' on' : ''}" data-act="cell" data-c="${i}" role="button" aria-label="${cellName(i)}"`;
+    else { const a = cells[i]; attrs = `class="g3-z${a.g ? ' heat' : ''}"${a.g ? ` style="fill-opacity:${(0.18 + 0.55 * a.g / maxG).toFixed(2)}"` : ''}`; }
+    const f = poly(q, attrs); if (f){ f.cell = i; faces.push(f); }
+  }
+  OZ3.forEach((z, i) => {
+    const attrs = o.view === 'cap' ? `class="g3-oz tap" data-act="miss" data-o="${i}" role="button" aria-label="Vorbei: ${OZN[i]} – speichert sofort"` : 'class="g3-oz np"';
+    const f = poly([[z[0], z[3], 0.001], [z[1], z[3], 0.001], [z[1], z[2], 0.001], [z[0], z[2], 0.001]], attrs); if (f){ f.oz = i; faces.push(f); }
+  });
+  faces.sort((a, b) => b.d - a.d);
+  for (const f of faces) out.push(f.s);
+  // net mesh lines on the back
+  for (let x = -1.25; x < 1.5; x += 0.25) out.push(polyline([[x, 0, -1], [x, 2, -0.8]], 'g3-netl np'));
+  for (let y = 0.25; y < 2; y += 0.25) out.push(polyline([[-1.5, y, -1 + y * 0.1], [1.5, y, -1 + y * 0.1]], 'g3-netl np'));
+
+  // counts in the zones (analysis), only where the zone is big enough to read
+  if (o.view !== 'cap') for (const f of faces){
+    if (f.cell == null) continue;
+    const a = cells[f.cell]; if (!a.n || f.area < 340) continue;
+    const fs = Math.max(11, Math.min(22, Math.sqrt(f.area) * 0.42));
+    out.push(`<text class="g3-num np" x="${fx(f.c[0])}" y="${fx(f.c[1] + fs * 0.35)}" style="font-size:${fx(fs)}px">${a.g || ''}${a.s ? `<tspan class="g3-sv" dx="2" style="font-size:${fx(fs * 0.62)}px">✓${a.s}</tspan>` : ''}</text>`);
+  }
+  for (const f of faces) if (f.oz != null && o.view !== 'cap'){
+    const m = o.shots.filter(s => s.r === 'M' && s.oz === f.oz).length;
+    if (m && f.area > 120) out.push(`<text class="g3-num m np" x="${fx(f.c[0])}" y="${fx(f.c[1] + 5)}" style="font-size:14px">${m}</text>`);
+  }
+
+  // goal frame: striped posts and crossbar, thickness in perspective
+  const frame = (a, b, n) => {
+    for (let i = 0; i < n; i++){
+      const p = [a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n, a[2]], q = [a[0] + (b[0] - a[0]) * (i + 1) / n, a[1] + (b[1] - a[1]) * (i + 1) / n, a[2]];
+      const A = P(p), B = P(q); if (!A || !B) continue;
+      const wpx = Math.max(1.5, (pxw(p, 0.08) + pxw(q, 0.08)) / 2);
+      out.push(`<line class="g3-post ${i % 2 ? 'b' : 'a'} np" x1="${fx(A[0])}" y1="${fx(A[1])}" x2="${fx(B[0])}" y2="${fx(B[1])}" style="stroke-width:${fx(wpx)}px"/>`);
+    }
+  };
+  out.push(polyline([[-1.5, 0, 0], [-1.5, 0, -1], [1.5, 0, -1], [1.5, 0, 0]], 'g3-netl strong np'));
+  frame([-1.54, 0, 0], [-1.54, 2.04, 0], 10); frame([1.54, 0, 0], [1.54, 2.04, 0], 10); frame([-1.58, 2.04, 0], [1.58, 2.04, 0], 15);
+
+  // ball paths and where they ended
+  const mark = (s, cls) => {
+    const t = target3(s); if (!t) return;
+    if (o.view !== 'werf') out.push(polyline(arc3([s.x / 10, REL_H, s.y / 10], t, 24), `g3-tr ${s.r}${cls || ''} np`));   // from the shooter's eye: only where it ended
+    const p = P(t); if (!p) return;
+    const r = Math.max(3.2, Math.min(7, pxw(t, 0.11)));
+    if (cls === ' sel') out.push(`<circle class="g3-sel np" cx="${fx(p[0])}" cy="${fx(p[1])}" r="${fx(r + 1)}"/>`);
+    else if (s.r === 'S') out.push(`<circle class="g3-s np" cx="${fx(p[0])}" cy="${fx(p[1])}" r="${fx(r)}"/>`);
+    else if (s.r === 'M') out.push(`<circle class="g3-m np" cx="${fx(p[0])}" cy="${fx(p[1])}" r="${fx(r)}"/>`);
+    else { const k = r * 0.9, d = `M${fx(p[0] - k)},${fx(p[1] - k)}L${fx(p[0] + k)},${fx(p[1] + k)}M${fx(p[0] + k)},${fx(p[1] - k)}L${fx(p[0] - k)},${fx(p[1] + k)}`; out.push(`<path class="g3-gu np" d="${d}"/><path class="g3-go np" d="${d}"/>`); }
+  };
+  if (o.view === 'cap'){
+    for (const s of (o.hist || [])){ const t = target3(s); const p = t && P(t); if (p) out.push(`<circle class="g3-h ${s.r} np" cx="${fx(p[0])}" cy="${fx(p[1])}" r="4"/>`); }
+    if (o.selGz != null) mark({id: 'sel', x: rp[0] * 10, y: rp[1] * 10, gz: o.selGz, r: 'S'}, ' sel');
+    else out.push(polyline(arc3([rp[0], REL_H, rp[1]], [0, 1, 0], 24), 'g3-tr aim np'));
+  } else for (const s of o.shots) mark(s);
+
+  // which corner is which
+  const nearX = side === 'LA' ? -1.5 : 1.5;
+  const lab = (q, t, anchor) => {
+    const p = P(q); if (!p) return;
+    const tw = t.length * 6.8; let x = p[0];
+    if (anchor === 'start') x = Math.max(6, Math.min(W - 6 - tw, x)); else x = Math.min(W - 6, Math.max(6 + tw, x));
+    out.push(`<text class="g3-lab np" x="${fx(x)}" y="${fx(Math.max(16, Math.min(H - 8, p[1] + 4)))}" text-anchor="${anchor}">${t}</text>`);
+  };
+  const pn = P([nearX, 0, 0]), pf = P([-nearX, 0, 0]);
+  if (pn && pf){
+    const nearLeft = pn[0] < pf[0];
+    lab([nearX, -0.02, 0.35], 'kurze Ecke', nearLeft ? 'end' : 'start');
+    lab([-nearX, -0.02, 0.35], 'lange Ecke', nearLeft ? 'start' : 'end');
+  }
+  const VN = {werf: 'aus Sicht der Werferin', schraeg: 'schräg von der Außenposition', oben: 'von oben', cap: 'von der Außenposition'};
+  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Tor in 3D ${VN[o.view] || ''}">${out.join('')}</svg>`;
+}
+
+/* figures are drawn after layout, at their real pixel size */
+const FIGS = new Map();
+let figRO = null;
+function figHTML(id, opts, cls){
+  FIGS.set(id, opts);
+  const fig = `<div class="fig3d ${cls || ''}" id="${id}"${cls === 'ana' ? ' data-drag="1"' : ''}></div>`;
+  return cls === 'cap' ? `<div class="fig3d-box">${fig}</div>` : fig;
+}
+function drawFig(el, force){
+  const o = FIGS.get(el.id); if (!o) return;
+  const w = Math.round(el.clientWidth), h = Math.round(el.clientHeight); if (!w || !h) return;
+  if (el.dataset.sz === w + 'x' + h && !force) return;          // the observer's first call: nothing changed, keep the drawn zones
+  el.dataset.sz = w + 'x' + h;
+  try { el.innerHTML = scene3d(Object.assign(o, {w, h})); } catch (e){ el.textContent = ''; }
+}
+function drawFigs(root){
+  if (figRO) figRO.disconnect();
+  if (!figRO && 'ResizeObserver' in window) figRO = new ResizeObserver(es => { for (const e of es) drawFig(e.target); });
+  for (const el of root.querySelectorAll('.fig3d')){ drawFig(el); if (figRO) figRO.observe(el); }
+}
+function wingStats(ws, side){
+  const rows = [0, 1, 2].map(r => [true, false].map(near => agg(ws.filter(s => s.gz != null && Math.floor(s.gz / 6) === r && nearCol(s.gz % 6, side) === near))));
+  const tot = [true, false].map(near => agg(ws.filter(s => s.gz != null && nearCol(s.gz % 6, side) === near)));
+  return {rows, tot};
+}
+function wingCard(list, idBase, title, extra){
+  const sides = WINGZ.filter(z => list.some(s => s.z === z));
+  if (!sides.length) return '';
+  const side = sides.includes(S.w3.side) ? S.w3.side : sides[0];
+  const ws = list.filter(s => s.z === side), A = agg(ws), st = wingStats(ws, side);
+  const ang = ws.reduce((a, s) => a + shotAngle(s.x / 10, s.y / 10), 0) / Math.max(1, ws.length);
+  const noZ = ws.filter(s => s.r !== 'M' && s.gz == null).length;
+  const rk = idBase + ':' + side + ':' + S.w3.view, rot = S.w3.rot[rk];
+  const cell = a => a.n ? `<b>${a.g}</b><span>/${a.n}</span>` : '<span class="muted">–</span>';
+  const segB = (act, opts, cur) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button class="${cur === v ? 'on' : ''}" data-act="${act}" data-v="${v}" aria-pressed="${cur === v}">${l}</button>`).join('')}</div>`;
+  return `<div class="card" id="${idBase}">
+    <div class="hrow"><h3>${title}</h3><span class="ph-acts">${sides.length > 1 ? segB('w3side', sides.map(z => [z, `${ZONES[z].name} ${list.filter(s => s.z === z).length}`]), side) : `<span class="legend">${ZONES[side].name} · ${ws.length} Würfe</span>`}${extra || ''}</span></div>
+    <div class="w3-views">${segB('w3view', [['werf', 'Sicht Werferin'], ['schraeg', 'Schräg'], ['oben', 'Von oben']], S.w3.view)}${rot ? `<button class="linkbtn" data-act="w3reset" data-k="${rk}">Ansicht zurücksetzen</button>` : ''}</div>
+    <div class="fig3d-wrap">${figHTML(idBase + '-fig', {view: S.w3.view, side, shots: ws, th: rot ? rot[0] : null, ph: rot ? rot[1] : null, rk}, 'ana')}<span class="w3-ang">${ws.length > 1 ? 'Ø ' : ''}sichtbarer Torwinkel <b>${Math.round(ang)}°</b> · frontal aus 9 m: 19°</span></div>
+    <div class="w3-grid" role="table" aria-label="Tore je Ecke">
+      <span></span><span class="h">Kurze Ecke</span><span class="h">Lange Ecke</span>
+      ${['oben', 'Mitte', 'unten'].map((r, i) => `<span class="h r">${r}</span><span class="c">${cell(st.rows[i][0])}</span><span class="c">${cell(st.rows[i][1])}</span>`).join('')}
+      <span class="h r">Quote</span><span class="c q">${pctTxt(st.tot[0])}</span><span class="c q">${pctTxt(st.tot[1])}</span>
+    </div>
+    <p class="fine">Tore / Würfe aufs Tor je Ecke, aus Sicht der Werferin · ${A.s}/${A.n} gehalten${A.m ? ` · ${A.m} vorbei` : ''}${noZ ? ` · ${noZ} ohne Torzone` : ''} · Grafik seitlich ziehen zum Drehen</p>
+  </div>`;
+}
+// drag sideways on an analysis figure to turn around the goal
+let drag3 = null;
+document.addEventListener('pointerdown', e => {
+  const el = e.target.closest && e.target.closest('.fig3d[data-drag]'); if (!el) return;
+  const o = FIGS.get(el.id); if (!o || !o.orbit) return;
+  drag3 = {el, x: e.clientX, y: e.clientY, th: o.orbit[0], ph: o.orbit[1], moved: false};
+});
+document.addEventListener('pointermove', e => {
+  if (!drag3) return;
+  const dx = e.clientX - drag3.x, dy = e.clientY - drag3.y;
+  if (!drag3.moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+  drag3.moved = true;
+  const o = FIGS.get(drag3.el.id); if (!o) return;
+  o.th = Math.max(-110, Math.min(110, drag3.th + dx * 0.35)); o.ph = Math.max(3, Math.min(70, drag3.ph - dy * 0.25));
+  S.w3.rot[o.rk] = [o.th, o.ph];
+  drawFig(drag3.el, true);
+});
+const endDrag3 = () => { if (drag3 && drag3.moved){ const b = drag3.el.closest('.card'); const r = b && b.querySelector('.w3-views'); if (r && !r.querySelector('[data-act="w3reset"]')) r.insertAdjacentHTML('beforeend', `<button class="linkbtn" data-act="w3reset" data-k="${FIGS.get(drag3.el.id).rk}">Ansicht zurücksetzen</button>`); } drag3 = null; };
+document.addEventListener('pointerup', endDrag3);
+document.addEventListener('pointercancel', endDrag3);
+
+/* ================= single-step undo =================
+   Every input (position, situation, shooter, goal zone) and every saved shot is one step. */
+const hasSel = () => Object.keys(S.sel).some(k => S.sel[k] != null && S.sel[k] !== false);
+function snap(){ S.undo.push({t: 'sel', sel: clone(S.sel)}); if (S.undo.length > 300) S.undo.shift(); }
+function selFromShot(s){
+  const o = {n: s.n, gz: s.gz, gs: !!s.gs, ev: !!s.ev, sh: !!s.sh};
+  if (s.z === '7M') o.p7 = true; else { o.x = s.x; o.y = s.y; if (s.z === 'KM') o.kr = true; }
+  return o;
+}
+function stepsTo(full){        // the states before each input, in the usual tapping order
+  const groups = [['x', 'y', 'p7'], ['kr', 'gs', 'ev', 'sh'], ['n'], ['gz']];
+  const out = []; let now = {};
+  for (const ks of groups){
+    const next = Object.assign({}, now); let changed = false;
+    for (const k of ks) if (full[k] != null && full[k] !== false){ next[k] = full[k]; changed = true; }
+    if (changed){ out.push(clone(now)); now = next; }
+  }
+  return out;
+}
+const UNDO_TXT = [['gz', 'Torzone'], ['n', 'Werferin'], ['x', 'Wurfposition'], ['p7', '7-Meter'], ['kr', 'Kreis'], ['gs', 'Gegenstoß'], ['ev', '1vs1'], ['sh', 'Schlag-Hüftwurf']];
+const vOf = v => v == null || v === false ? null : v;
+function undoStep(){
+  const g = cur(); if (!g) return;
+  while (S.undo.length){
+    const u = S.undo.pop();
+    if (u.t === 'sel'){
+      const was = S.sel; S.sel = u.sel; S.addOpen = false;
+      const what = UNDO_TXT.find(([k]) => vOf(was[k]) !== vOf(u.sel[k]));
+      renderMain(); toast(`Rückgängig: ${what ? what[1] : 'Auswahl'}`); return;
+    }
+    const gg = S.games[u.gid], i = gg ? gg.shots.findIndex(x => x.id === u.id) : -1;
+    if (i < 0) continue;                       // shot was deleted or the game changed meanwhile
+    gg.shots.splice(i, 1); if (S.lastId === u.id) S.lastId = null;
+    saveGame(gg); S.sel = u.sel; render();
+    toast('Wurf wieder offen: ändern oder neu speichern'); return;
+  }
+  if (hasSel()){ S.sel = {}; renderMain(); toast('Auswahl gelöscht'); return; }
+  const s = g.shots.pop(); if (!s) return;     // nothing recorded (app reopened): reopen the last saved shot
+  if (S.lastId === s.id) S.lastId = null;
+  saveGame(g);
+  const full = selFromShot(s);
+  S.undo.push(...stepsTo(full).map(sel => ({t: 'sel', sel}))); S.sel = full; render();
+  toast('Wurf wieder offen: ändern oder neu speichern');
+}
+
+/* ================= data for exports: what the analysis currently shows ================= */
+function statsData(){
+  const g = cur();
+  const sameOpp = Object.values(S.games).filter(x => normOpp(x.opp) === normOpp(g.opp));
+  const scope = sameOpp.length > 1 ? S.scope : 'game';
+  const games = scope === 'opp' ? sameOpp : [g];
+  const base = [];
+  for (const x of games) for (const s of x.shots) base.push(Object.assign({gd: x.date, gid: x.id}, s));
+  const sh = base.filter(s => (S.f.h === 'all' || s.h === +S.f.h) && (S.f.k === 'all' || s.k === S.f.k));
+  return {g, games, scope, sh};
+}
+function filterText(){ return (S.f.h === 'all' ? 'beide Halbzeiten' : S.f.h + '. Halbzeit') + ' · ' + (S.f.k === 'all' ? 'alle Torhüterinnen' : kLabel(S.f.k)); }
+function fileSlug(t){ return String(t || 'spiel').toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'spiel'; }
+function gamesDate(games){ const ds = [...new Set(games.map(x => x.date).filter(Boolean))].sort(); return ds.length > 1 ? `${deDate(ds[0])} – ${deDate(ds[ds.length - 1])}` : deDate(ds[0] || ''); }
+
+/* ================= picture export (PNG, for the photo library) ================= */
+const TOKENS = ['--bg', '--surface', '--surface-2', '--line', '--ink', '--ink-2', '--ink-3', '--floor', '--floor-area', '--chalk', '--heat-floor', '--accent', '--accent-ink', '--accent-soft', '--save', '--goal', '--on-solid', '--post-a', '--post-b', '--net', '--grid', '--f-display', '--f-ui'];
+function tokens(){ const cs = getComputedStyle(document.documentElement), t = {}; for (const k of TOKENS) t[k] = cs.getPropertyValue(k).trim(); return t; }
+let svgCssCache = null;
+function svgCss(tk){
+  if (svgCssCache == null){
+    const keep = /\.(c-|zone|m7|dot-|dim|kr-ring|zl|court|g3-|wedge|pulse|selmark)/, out = [];
+    for (const sheetEl of document.styleSheets){ let rules; try { rules = sheetEl.cssRules; } catch (e){ continue; }
+      for (const r of rules) if (r.selectorText && keep.test(r.selectorText)) out.push(r.cssText); }
+    svgCssCache = out.join('\n');
+  }
+  return 'svg{' + TOKENS.map(k => `${k}:${tk[k]}`).join(';') + '}\n' + svgCssCache;
+}
+// an app drawing as a stand-alone SVG file: namespace, size, resolved colours
+function standaloneSVG(svg, w, h, tk){
+  return svg.replace(/^<svg([^>]*)>/, (m, a) => `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"${a.replace(/\s(width|height)="[^"]*"/g, '')}><style><![CDATA[${svgCss(tk)}]]></style>`);
+}
+// the goal picture (front view) as SVG, colours written in
+function goalSVG(list, W, H, tk){
+  const sw = 44, th = 56, gp = 6, nz = list.some(noZone);
+  const fx0 = sw + gp, fx1 = W - sw - gp, fy0 = th + gp, fy1 = H - (nz ? 40 : 10), pt = 13;
+  const ix0 = fx0 + pt, ix1 = fx1 - pt, iy0 = fy0 + pt, iy1 = fy1, cw = (ix1 - ix0) / 6, ch = (iy1 - iy0) / 3;
+  const cells = Array.from({length: NCELL}, (_, i) => agg(list.filter(s => s.gz === i))), maxG = Math.max(1, ...cells.map(c => c.g));
+  const fd = esc(tk['--f-display']), fu = esc(tk['--f-ui']);
+  const o = [`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
+    `<rect x="${ix0}" y="${iy0}" width="${ix1 - ix0}" height="${iy1 - iy0}" fill="${tk['--surface-2']}"/>`];
+  for (let x = ix0 + 10; x < ix1; x += 10) o.push(`<line x1="${x}" y1="${iy0}" x2="${x}" y2="${iy1}" stroke="${tk['--grid']}" stroke-opacity=".35" stroke-width=".6"/>`);
+  for (let y = iy0 + 10; y < iy1; y += 10) o.push(`<line x1="${ix0}" y1="${y}" x2="${ix1}" y2="${y}" stroke="${tk['--grid']}" stroke-opacity=".35" stroke-width=".6"/>`);
+  cells.forEach((a, i) => {
+    const c = i % 6, r = Math.floor(i / 6), x = ix0 + c * cw, y = iy0 + r * ch;
+    if (a.g) o.push(`<rect x="${x}" y="${y}" width="${cw}" height="${ch}" fill="${tk['--goal']}" fill-opacity="${(0.16 + 0.52 * a.g / maxG).toFixed(2)}"/>`);
+    if (a.g) o.push(`<text x="${x + cw / 2}" y="${y + ch / 2 + (a.s ? 4 : 11)}" text-anchor="middle" font-family="${fd}" font-weight="700" font-size="32" fill="${tk['--ink']}">${a.g}</text>`);
+    if (a.s) o.push(`<text x="${x + cw / 2}" y="${y + ch / 2 + (a.g ? 26 : 8)}" text-anchor="middle" font-family="${fu}" font-weight="700" font-size="${a.g ? 15 : 22}" fill="${tk['--save']}">✓${a.s}</text>`);
+  });
+  for (let c = 1; c < 6; c++) o.push(`<line x1="${ix0 + c * cw}" y1="${iy0}" x2="${ix0 + c * cw}" y2="${iy1}" stroke="${tk['--grid']}" stroke-width="${c % 2 ? 1 : 1.4}"${c % 2 ? ' stroke-dasharray="5 4"' : ''}/>`);
+  for (let r = 1; r < 3; r++) o.push(`<line x1="${ix0}" y1="${iy0 + r * ch}" x2="${ix1}" y2="${iy0 + r * ch}" stroke="${tk['--grid']}" stroke-width="1.4"/>`);
+  const stripes = (x, y, w, h, n, vertical) => { for (let i = 0; i < n; i++) o.push(vertical ? `<rect x="${x}" y="${y + i * h / n}" width="${w}" height="${h / n + .5}" fill="${i % 2 ? tk['--post-b'] : tk['--post-a']}"/>` : `<rect x="${x + i * w / n}" y="${y}" width="${w / n + .5}" height="${h}" fill="${i % 2 ? tk['--post-b'] : tk['--post-a']}"/>`); };
+  stripes(fx0, fy0, pt, fy1 - fy0, 10, true); stripes(fx1 - pt, fy0, pt, fy1 - fy0, 10, true); stripes(fx0, fy0, fx1 - fx0, pt, 15, false);
+  o.push(`<line x1="4" y1="${fy1}" x2="${W - 4}" y2="${fy1}" stroke="${tk['--ink-3']}" stroke-width="2"/>`);
+  const oz = [[4, 4, (W - 8) / 3 - 3, th - 4], [4 + (W - 8) / 3, 4, (W - 8) / 3 - 3, th - 4], [4 + 2 * (W - 8) / 3, 4, (W - 8) / 3 - 3, th - 4], [4, fy0, sw - 4, fy1 - fy0], [W - sw, fy0, sw - 4, fy1 - fy0]];
+  oz.forEach((r, i) => {
+    const m = list.filter(s => s.r === 'M' && s.oz === i).length;
+    o.push(`<rect x="${r[0]}" y="${r[1]}" width="${r[2]}" height="${r[3]}" rx="6" fill="none" stroke="${tk['--grid']}" stroke-dasharray="5 4"/>`);
+    const cx = r[0] + r[2] / 2, cy = r[1] + r[3] / 2, rot = !m && i >= 3 ? ` transform="rotate(-90 ${cx} ${cy})"` : '';
+    o.push(`<text x="${cx}" y="${cy + (m ? 9 : 4)}"${rot} text-anchor="middle" font-family="${m ? fd : fu}" font-weight="700" font-size="${m ? 24 : 11}" letter-spacing="1" fill="${m ? tk['--ink-2'] : tk['--ink-3']}">${m || (i < 3 ? 'DRÜBER' : 'VORBEI')}</text>`);
+  });
+  if (nz){
+    const g = list.filter(s => s.r === 'G' && s.gz == null).length, sv = list.filter(s => s.r === 'S' && s.gz == null).length, m = list.filter(s => s.r === 'M' && s.oz == null).length;
+    o.push(`<text x="${W / 2}" y="${H - 12}" text-anchor="middle" font-family="${fu}" font-size="15" fill="${tk['--ink-2']}">Ohne Torzone: ${[g ? g + (g === 1 ? ' Tor' : ' Tore') : '', sv ? sv + ' gehalten' : '', m ? m + ' vorbei' : ''].filter(Boolean).join(' · ')}</text>`);
+  }
+  o.push('</svg>');
+  return o.join('');
+}
+function svgImage(svg){
+  return new Promise((ok, fail) => { const img = new Image(); img.onload = () => ok(img); img.onerror = () => fail(new Error('svg')); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); });
+}
+function rrect(x, X, Y, w, h, r){ x.beginPath(); x.moveTo(X + r, Y); x.arcTo(X + w, Y, X + w, Y + h, r); x.arcTo(X + w, Y + h, X, Y + h, r); x.arcTo(X, Y + h, X, Y, r); x.arcTo(X, Y, X + w, Y, r); x.closePath(); }
+async function makePicture(){
+  const {g, games, sh} = statsData(), tk = tokens();
+  const player = S.sv === 'player' && S.pn != null;
+  const her = player ? sh.filter(s => s.n === S.pn) : sh;
+  const sel = player && S.pz ? her.filter(s => s.z === S.pz) : her;
+  const A = agg(sel);
+  const wingSide = WINGZ.filter(z => sel.some(s => s.z === z));
+  const side = wingSide.includes(S.w3.side) ? S.w3.side : wingSide[0];
+  const W = 1600, H = 1000, SC = 2;
+  const cv = document.createElement('canvas'); cv.width = W * SC; cv.height = H * SC;
+  const x = cv.getContext('2d'); x.scale(SC, SC);
+  try { await document.fonts.ready; } catch (e){}
+  x.fillStyle = tk['--bg']; x.fillRect(0, 0, W, H);
+  // header
+  x.fillStyle = tk['--ink']; x.font = `700 46px ${tk['--f-display']}`;
+  x.fillText(player ? `#${S.pn} · vs. ${g.opp}` : `Wurfbild · vs. ${g.opp}`, 48, 80);
+  x.fillStyle = tk['--ink-2']; x.font = `500 20px ${tk['--f-ui']}`;
+  x.fillText(`${gamesDate(games)}${games.length > 1 ? ` · ${games.length} Spiele` : ''} · ${filterText()}${player && S.pz ? ' · von ' + ZONES[S.pz].name : ''}`, 48, 114);
+  const kp = [['Aufs Tor', A.n], ['Paraden', A.s], ['Gegentore', A.g], ['Quote', pctTxt(A)]];
+  kp.forEach(([l, v], i) => {
+    const X = 900 + i * 165;
+    x.fillStyle = i === 3 ? tk['--save'] : tk['--ink']; x.font = `700 48px ${tk['--f-display']}`; x.fillText(String(v), X, 80);
+    x.fillStyle = tk['--ink-3']; x.font = `700 14px ${tk['--f-ui']}`; x.fillText(l.toUpperCase(), X, 106);
+  });
+  // cards
+  const card = (X, Y, w, h) => { x.fillStyle = tk['--surface']; rrect(x, X, Y, w, h, 16); x.fill(); x.strokeStyle = tk['--line']; x.lineWidth = 1; x.stroke(); };
+  card(36, 140, 840, 812);
+  const court = courtSVG(player ? {id: 'pic-court', shots: her, mode: 'player', zs: zoneStats(her), pz: S.pz} : {id: 'pic-court', shots: sh, mode: 'heat', zs: zoneStats(sh)});
+  x.drawImage(await svgImage(standaloneSVG(court, 812, 620, tk)), 50, 156, 812, 620);
+  x.fillStyle = tk['--ink-2']; x.font = `500 15px ${tk['--f-ui']}`;
+  x.fillText('● gehalten    ✕ Tor    ◌ vorbei    ◯ Kreis', 56, 800);
+  x.fillText('Zonenfarbe = Paradenquote: grün ab 40 %, gelb 25–39 %, rot unter 25 %', 56, 822);
+  // compact table: each position with goals / shots on target and save rate
+  const posList = ZORDER.filter(z => sel.some(s => s.z === z));
+  if (posList.length){
+    const X0 = 56, lw = 150, cwp = Math.min(90, (812 - lw) / posList.length);
+    x.fillStyle = tk['--surface-2']; rrect(x, X0 - 8, 840, lw + cwp * posList.length + 16, 100, 10); x.fill();
+    x.font = `700 13px ${tk['--f-ui']}`; x.fillStyle = tk['--ink-3'];
+    x.fillText('POSITION', X0, 866); x.fillText('TORE / AUFS TOR', X0, 896); x.fillText('PARADENQUOTE', X0, 926);
+    posList.forEach((z, i) => {
+      const a = agg(sel.filter(s => s.z === z)), cx = X0 + lw + i * cwp + cwp / 2;
+      x.textAlign = 'center';
+      x.fillStyle = tk['--ink']; x.font = `700 17px ${tk['--f-display']}`; x.fillText(ZONES[z].s, cx, 867);
+      x.font = `600 17px ${tk['--f-ui']}`; x.fillText(`${a.g}/${a.n}`, cx, 897);
+      x.fillStyle = a.p == null ? tk['--ink-3'] : a.p >= 40 ? tk['--save'] : a.p >= 25 ? tk['--ink-2'] : tk['--goal'];
+      x.font = `700 17px ${tk['--f-ui']}`; x.fillText(a.p == null ? '–' : a.p + ' %', cx, 927);
+      x.textAlign = 'start';
+    });
+  }
+  // goal picture
+  card(900, 140, 664, side ? 462 : 812);
+  x.fillStyle = tk['--ink-2']; x.font = `700 14px ${tk['--f-ui']}`; x.fillText('WURFBILD TOR · SICHT VOM FELD', 922, 172);
+  const gh = side ? 404 : 560;
+  x.drawImage(await svgImage(goalSVG(sel, 620, gh, tk)), 922, 186, 620, gh);
+  // wing shots in 3D
+  if (side){
+    const ws = sel.filter(s => s.z === side);
+    card(900, 618, 664, 334);
+    x.fillStyle = tk['--ink-2']; x.font = `700 14px ${tk['--f-ui']}`;
+    const ang = Math.round(ws.reduce((a, s) => a + shotAngle(s.x / 10, s.y / 10), 0) / Math.max(1, ws.length));
+    x.fillText(`${ZONES[side].name.toUpperCase()} IN 3D · Ø SICHTBARER TORWINKEL ${ang}°`, 922, 648);
+    const o3 = {w: 620, h: 278, view: 'schraeg', side, shots: ws};
+    const s3 = scene3d(o3);
+    x.save(); rrect(x, 922, 662, 620, 278, 10); x.clip();
+    x.drawImage(await svgImage(standaloneSVG(s3, 620, 278, tk)), 922, 662, 620, 278); x.restore();
+  }
+  x.fillStyle = tk['--ink-3']; x.font = `500 14px ${tk['--f-ui']}`;
+  x.fillText(`Handball Scoring App · erstellt ${deDate(todayISO())}`, 48, 984);
+  const blob = await new Promise((ok, fail) => { try { cv.toBlob(b => b ? ok(b) : fail(new Error('blob')), 'image/png'); } catch (e){ fail(e); } });
+  return {blob, url: cv.toDataURL('image/png'), name: `wurfbild-${player ? 'nr' + S.pn + '-' : ''}${fileSlug(g.opp)}-${g.date || todayISO()}.png`};
+}
+async function doPicture(){
+  if (S.picBusy) return;
+  S.picBusy = true; toast('Bild wird erstellt …');
+  try { S.pic = await makePicture(); S.sheet = true; S.edit = null; sheet.dataset.mode = ''; renderSheet(); sheet.hidden = false; }
+  catch (e){ toast('Das Bild konnte hier nicht erstellt werden'); }
+  S.picBusy = false;
+}
+function picHTML(){
+  const p = S.pic;
+  return `<div class="scrim" data-act="closesheet"></div>
+  <aside class="sheet wide" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <div class="sheet-head"><div><h2 id="sheet-title">Bild der Auswertung</h2><div class="sub">${esc(p.name)}</div></div>
+      <div class="ed-row"><button class="btn ghost" data-act="closesheet">Schließen</button><button class="btn primary" data-act="picsave">Bild speichern</button></div></div>
+    <div class="sheet-body">
+      <img class="pic" src="${p.url}" alt="Auswertung als Bild: Feld, Wurfbild und Kennzahlen">
+      <p class="fine">In die Fotos: Bild lange antippen und „Zu Fotos hinzufügen“ wählen. „Bild speichern“ öffnet in der Claude-App das Teilen-Menü mit „Bild sichern“; im Browser landet die PNG-Datei bei den Downloads.</p>
+    </div>
+  </aside>`;
+}
+
+/* ================= Excel export: shot statistics per position ================= */
+// minimal .xlsx writer: stored zip, inline strings, a few cell styles
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++){ let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b){ let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function zipStore(files){
+  const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+  const d = new Date(), dt = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(), tm = (d.getHours() << 11) | (d.getMinutes() << 5);
+  for (const f of files){
+    const name = enc.encode(f.name), data = typeof f.data === 'string' ? enc.encode(f.data) : f.data, crc = crc32(data);
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true); h.setUint16(10, tm, true); h.setUint16(12, dt, true);
+    h.setUint32(14, crc, true); h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, name.length, true); h.setUint16(28, 0, true);
+    parts.push(new Uint8Array(h.buffer), name, data);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true); c.setUint16(12, tm, true); c.setUint16(14, dt, true);
+    c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true); c.setUint16(28, name.length, true); c.setUint32(42, off, true);
+    central.push(new Uint8Array(c.buffer), name);
+    off += 30 + name.length + data.length;
+  }
+  const cSize = central.reduce((a, p) => a + p.length, 0), e = new DataView(new ArrayBuffer(22));
+  e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, cSize, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...central, new Uint8Array(e.buffer)], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+const xe = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const colName = i => { let s = ''; i++; while (i){ const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = (i - m - 1) / 26; } return s; };
+// cell: string | number | null | {v, s} with s = 'b' bold, 'p' percent, 'bp' bold percent, 't' title, 'h' header
+function sheetXML(sh){
+  const st = {b: 1, p: 2, t: 3, h: 4, bp: 5};
+  const rows = sh.rows.map((r, ri) => `<row r="${ri + 1}">${r.map((c, ci) => {
+    if (c == null || c === '') return '';
+    const cell = typeof c === 'object' ? c : {v: c}, ref = colName(ci) + (ri + 1), s = cell.s ? ` s="${st[cell.s]}"` : '';
+    return typeof cell.v === 'number' ? `<c r="${ref}"${s}><v>${cell.v}</v></c>` : `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${xe(cell.v)}</t></is></c>`;
+  }).join('')}</row>`).join('');
+  const cols = sh.widths ? `<cols>${sh.widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>` : '';
+  const pane = sh.freeze ? `<sheetViews><sheetView workbookViewId="0"><pane ySplit="${sh.freeze}" topLeftCell="A${sh.freeze + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>` : '';
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${pane}${cols}<sheetData>${rows}</sheetData></worksheet>`;
+}
+function xlsxBlob(sheets){
+  const files = [
+    {name: '[Content_Types].xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`},
+    {name: '_rels/.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`},
+    {name: 'xl/workbook.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((s, i) => `<sheet name="${xe(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`},
+    {name: 'xl/_rels/workbook.xml.rels', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`},
+    {name: 'xl/styles.xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="14"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8EDF0"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="9" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`}
+  ];
+  sheets.forEach((s, i) => files.push({name: `xl/worksheets/sheet${i + 1}.xml`, data: sheetXML(s)}));
+  return zipStore(files);
+}
+function positionWorkbook(){
+  const {g, games, sh} = statsData();
+  const head = [{v: 'Wurfstatistik pro Position', s: 't'}];
+  const sub = [`vs. ${g.opp} · ${gamesDate(games)}${games.length > 1 ? ` · ${games.length} Spiele` : ''} · ${filterText()}`];
+  const q = a => a.n ? {v: Math.round(1000 * a.s / a.n) / 1000, s: 'p'} : '';
+  const H = (cols) => cols.map(v => ({v, s: 'h'}));
+  // sheet 1: per position
+  const cols1 = ['Position', 'Würfe', 'Aufs Tor', 'Tore', 'Gehalten', 'Vorbei', 'Paradenquote', 'Tore oben', 'Tore Mitte', 'Tore unten', 'Tore links', 'Tore Mitte', 'Tore rechts', 'Tore kurze Ecke', 'Tore lange Ecke', 'Gegenstoß', '1vs1', 'Schlag-Hüftwurf', 'Ohne Torzone'];
+  const rowFor = (label, l, side, bold) => {
+    const a = agg(l), goals = l.filter(s => s.r === 'G' && s.gz != null);
+    const byRow = r => goals.filter(s => Math.floor(s.gz / 6) === r).length, byCol = cs => goals.filter(s => cs.includes(s.gz % 6)).length;
+    const B = v => bold ? {v, s: 'b'} : v;
+    return [B(label), B(a.all), B(a.n), B(a.g), B(a.s), B(a.m), a.n ? {v: Math.round(1000 * a.s / a.n) / 1000, s: bold ? 'bp' : 'p'} : '',
+      byRow(0), byRow(1), byRow(2), byCol([0, 1]), byCol([2, 3]), byCol([4, 5]),
+      side ? goals.filter(s => nearCol(s.gz % 6, side)).length : '', side ? goals.filter(s => !nearCol(s.gz % 6, side)).length : '',
+      l.filter(s => s.gs).length, l.filter(s => s.ev).length, l.filter(s => s.sh).length, l.filter(noZone).length];
+  };
+  const r1 = [head, sub, [], H(cols1)];
+  for (const z of ZORDER){ const l = sh.filter(s => s.z === z); if (l.length) r1.push(rowFor(ZONES[z].name, l, isWing(z) ? z : null)); }
+  r1.push(rowFor('Gesamt', sh, null, true));
+  r1.push([], ['Paradenquote = gehalten ÷ Würfe aufs Tor. Links / rechts aus Sicht des Feldes. Kurze Ecke = Pfosten auf der Seite der Werferin.']);
+  // sheet 2: per shooter and position
+  const cols2 = ['Werferin', 'Position', 'Würfe', 'Aufs Tor', 'Tore', 'Gehalten', 'Vorbei', 'Paradenquote'];
+  const r2 = [[{v: 'Werferinnen je Position', s: 't'}], sub, [], H(cols2)];
+  const nrs = [...new Set(sh.map(s => s.n))].sort((a, b) => (a == null) - (b == null) || a - b);
+  for (const n of nrs) for (const z of ZORDER){
+    const l = sh.filter(s => s.n === n && s.z === z); if (!l.length) continue;
+    const a = agg(l); r2.push([n == null ? 'ohne Nr.' : '#' + n, ZONES[z].name, a.all, a.n, a.g, a.s, a.m, q(a)]);
+  }
+  // sheet 3: goals per zone and position
+  const r3 = [[{v: 'Tore je Torzone und Position', s: 't'}], sub, [], H(['Position', ...Array.from({length: NCELL}, (_, i) => cellName(i))])];
+  for (const z of ZORDER){ const l = sh.filter(s => s.z === z && s.r === 'G'); if (sh.some(s => s.z === z)) r3.push([ZONES[z].name, ...Array.from({length: NCELL}, (_, i) => l.filter(s => s.gz === i).length)]); }
+  // sheet 4: every shot
+  const cols4 = ['Datum', 'Gegner', 'Halbzeit', 'Torhüterin', 'Werferin', 'Position', 'Gegenstoß', '1vs1', 'Schlag-Hüftwurf', 'Torzone', 'Ergebnis'];
+  const r4 = [[{v: 'Alle Würfe', s: 't'}], sub, [], H(cols4)];
+  for (const s of sh.slice().sort(byTime)) r4.push([deDate(s.gd), games.find(x => x.id === s.gid).opp, s.h + '. HZ', s.k == null ? '' : kLabel(s.k), s.n == null ? '' : s.n, ZONES[s.z].name,
+    s.gs ? 'ja' : '', s.ev ? 'ja' : '', s.sh ? 'ja' : '', s.gz != null ? cellName(s.gz) : s.oz != null ? OZN[s.oz] : '', RES[s.r]]);
+  return {name: `wurfstatistik-${fileSlug(g.opp)}-${g.date || todayISO()}.xlsx`, blob: xlsxBlob([
+    {name: 'Positionen', rows: r1, widths: [22, 8, 9, 7, 9, 8, 13, 10, 10, 10, 10, 10, 11, 15, 15, 11, 7, 15, 13], freeze: 4},
+    {name: 'Werferinnen je Position', rows: r2, widths: [11, 22, 8, 9, 7, 9, 8, 13], freeze: 4},
+    {name: 'Torzonen', rows: r3, widths: [22, ...Array(NCELL).fill(13)], freeze: 4},
+    {name: 'Alle Würfe', rows: r4, widths: [11, 20, 9, 16, 9, 20, 10, 7, 15, 22, 10], freeze: 4}])};
+}
+async function doExcel(){
+  const {sh} = statsData();
+  if (!sh.length){ toast('Keine Würfe in dieser Auswahl'); return; }
+  const wb = positionWorkbook();
+  const res = await saveFile(wb.name, wb.blob, wb.blob.type);
+  if (res === 'saved') toast('Excel-Datei gespeichert');
+  else if (res === 'fallback') toast('Speichern ist hier nicht möglich');
+}
+
+
 function courtSVG(o){
   const heat = o.mode === 'heat' || o.mode === 'player';
   const parts = [`<svg id="${o.id}" class="court${heat ? ' heat' : ''}" viewBox="-106 -18 212 162" preserveAspectRatio="xMidYMid meet" aria-label="${o.mode === 'cap' ? 'Spielfeld: Wurfposition antippen' : o.mode === 'edit' ? 'Abwurfposition: antippen zum Ändern' : o.mode === 'player' ? 'Abwurfpositionen: Zone antippen zum Filtern' : 'Spielfeld mit Würfen'}">`, COURT_BASE];
@@ -293,6 +853,11 @@ function courtSVG(o){
     parts.push(`<path class="${cls}" d="${ZPOLY[z]}"${style}/>`);
   }
   parts.push(COURT_LINES, ZBOUND);
+  if (o.mode === 'cap' && isWing(o.selz) && o.sel && o.sel.x != null){
+    const ang = Math.round(shotAngle(o.sel.x / 10, o.sel.y / 10));
+    parts.push(`<polygon class="wedge" points="${f1(o.sel.x)},${f1(o.sel.y)} -15,0 15,0"/>`);
+    parts.push(`<g class="zl" transform="translate(${f1(o.sel.x * 0.6)},${f1(o.sel.y * 0.6 + 10)})"><text class="b">${ang}°</text></g>`);
+  }
   if (o.pz && ZPOLY[o.pz]) parts.push(`<path class="zone-pick" d="${ZPOLY[o.pz]}"/>`);
   parts.push(`<circle class="m7 ${o.selz === '7M' || o.pz === '7M' ? 'sel' : ''}" cx="0" cy="70" r="6"/>`);
   for (const s of o.shots){
@@ -356,12 +921,14 @@ function sitsHTML(){
       <button class="sit${S.sel.p7 ? ' on' : ''}" data-act="p7" aria-pressed="${!!S.sel.p7}">7-Meter</button>
       <button class="sit${S.sel.gs ? ' on' : ''}" data-act="gs" aria-pressed="${!!S.sel.gs}">Gegenstoß</button>
       <button class="sit${S.sel.kr ? ' on' : ''}" data-act="kr" aria-pressed="${!!S.sel.kr}">Kreis</button>
+      <button class="sit${S.sel.ev ? ' on' : ''}" data-act="ev" aria-pressed="${!!S.sel.ev}">1vs1</button>
+      <button class="sit${S.sel.sh ? ' on' : ''}" data-act="sh" aria-pressed="${!!S.sel.sh}">Schlag-Hüftwurf</button>
     </div>`;
 }
-function chipLabel(s){ return `<span class="rd ${s.r}"></span><b>${ZONES[s.z].s}</b>${s.n != null ? '#' + s.n : ''}${s.gs ? ' <small>GS</small>' : ''}<small>${s.h}. HZ</small>`; }
+function chipLabel(s){ return `<span class="rd ${s.r}"></span><b>${ZONES[s.z].s}</b>${s.n != null ? '#' + s.n : ''}${s.gs ? ' <small>GS</small>' : ''}${s.ev ? ' <small>1vs1</small>' : ''}${s.sh ? ' <small>Hüft</small>' : ''}<small>${s.h}. HZ</small>`; }
 function recentHTML(g){
   const last = g.shots.slice(-14).reverse();
-  let h = `<button class="undo" data-act="undo" ${g.shots.length ? '' : 'disabled'}>↶ Rückgängig</button>`;
+  let h = `<button class="undo" data-act="undo" ${S.undo.length || hasSel() || g.shots.length ? '' : 'disabled'} title="Macht den letzten Schritt rückgängig">↶ Rückgängig</button>`;
   if (!last.length) return h + `<span class="muted">Noch keine Würfe: Position antippen, dann Gehalten oder Tor. Fehlwurf: Zone neben dem Tor antippen.</span>`;
   for (const s of last) h += `<button class="chip${S.lastId === s.id ? ' last' : ''}" data-act="editshot" data-gid="${esc(g.id)}" data-id="${esc(s.id)}" aria-label="Wurf bearbeiten">${chipLabel(s)}</button>`;
   return h;
@@ -382,10 +949,13 @@ function panelHTML(g){
   }).join('');
   const outer = OZN.map((nm, i) => { const m = hist ? hist.filter(s => s.r === 'M' && s.oz === i).length : 0; return `<button class="oz${ozPos(i)}" data-act="miss" data-o="${i}" aria-label="Vorbei: ${nm} – speichert sofort"><span>${ozLabel(i)}</span>${m ? `<i class="oh">${m}</i>` : ''}</button>`; });
   const zone = selZone();
+  const wing3d = S.pref3d && isWing(zone) && S.sel.x != null && !S.sel.kr;
   const bits = [];
   if (S.sel.n != null) bits.push('#' + S.sel.n);
   if (S.sel.gz != null) bits.push(cellName(S.sel.gz));
   if (S.sel.gs) bits.push('Gegenstoß');
+  if (S.sel.ev) bits.push('1vs1');
+  if (S.sel.sh) bits.push('Schlag-Hüftwurf');
   const any = zone || S.sel.x != null || S.sel.kr || bits.length;
   const A = agg(g.shots);
   const dis = zone ? 'false' : 'true';
@@ -395,8 +965,8 @@ function panelHTML(g){
       ${g.roster.length ? `<div class="nums">${nums}</div>` : '<p class="muted" style="margin:0">Noch keine Rückennummern: mit „+ Nr.“ hinzufügen.</p>'}${addForm}
     </div>
     <div>
-      <div class="phead"><span class="t">Torzone</span><span class="legend">${hist ? `bisher #${S.sel.n}: <b style="color:var(--goal)">Tore</b> · <b style="color:var(--save)">gehalten</b>` : `außen = vorbei (${A.m}), speichert sofort`}</span></div>
-      ${goalBox(cells, outer)}
+      <div class="phead"><span class="t">Torzone${wing3d ? ' · 3D' : ''}</span><span class="ph-acts"><span class="legend">${wing3d ? `aus Sicht ${ZONES[zone].name} · ${Math.round(shotAngle(S.sel.x / 10, S.sel.y / 10))}°` : hist ? `bisher #${S.sel.n}: <b style="color:var(--goal)">Tore</b> · <b style="color:var(--save)">gehalten</b>` : `außen = vorbei (${A.m}), speichert sofort`}</span>${isWing(zone) && S.sel.x != null && !S.sel.kr ? `<button class="linkbtn" data-act="t3d" aria-pressed="${wing3d}">${wing3d ? 'Flach' : '3D'}</button>` : ''}</span></div>
+      ${wing3d ? figHTML('cap3d', {view: 'cap', side: zone, shots: [], rel: [S.sel.x / 10, S.sel.y / 10], selGz: S.sel.gz, hist: hist ? hist.filter(s => s.z === zone) : []}, 'cap') : goalBox(cells, outer)}
     </div>
     <div class="summary" aria-live="polite">${zone ? `<b>${ZONES[zone].name}</b>` : `<span class="empty">${S.sel.kr ? 'Kreis: Wurfposition aufs Feld tippen' : 'Wurfposition aufs Feld tippen'}</span>`}${bits.map(b => `<span class="sep">·</span><span>${esc(b)}</span>`).join('')}<span class="end">${any ? `<button class="x" data-act="clearsel" aria-label="Auswahl löschen">✕</button>` : ''}</span></div>
     <div class="outcomes">
@@ -424,6 +994,7 @@ function renderStats(g){
       ${seg('Halbzeit filtern', 'fh', [['all','Beide HZ'],['1','1. HZ'],['2','2. HZ']], S.f.h)}
       ${seg('Torhüterin filtern', 'fk', kOpts, S.f.k)}
       ${sameOpp.length > 1 ? seg('Spiele', 'scope', [['game','Dieses Spiel'],['opp',`Alle ${sameOpp.length} vs. ${g.opp}`]], scope) : ''}
+      <span class="tb-acts"><button class="btn" data-act="pic" ${base.length ? '' : 'disabled'}>Als Bild</button><button class="btn" data-act="xlsx" ${base.length ? '' : 'disabled'}>Excel</button></span>
     </div>`;
   if (S.sv === 'player') renderPlayer(g, sh, filters, scope, games.length);
   else renderOverview(g, sh, filters, scope, games.length);
@@ -434,7 +1005,7 @@ function shotRow(s, showDate, withNr){
   const tags = [];
   if (withNr && noNr(s)) tags.push('ohne Nr.');
   if (noZone(s)) tags.push(s.r === 'M' ? 'ohne Zone' : 'ohne Torzone');
-  return `<li><button class="srow" data-act="editshot" data-gid="${esc(s.gid)}" data-id="${esc(s.id)}"><span class="rd ${s.r}"></span><span class="z">${ZONES[s.z].s}</span>${withNr && s.n != null ? `<b>#${s.n}</b>` : ''}<span>${RES[s.r]}${s.gz != null ? ' · ' + cellName(s.gz) : ''}${s.oz != null ? ' · ' + OZN[s.oz] : ''}${s.gs ? ' · Gegenstoß' : ''}</span>${tags.map(t => `<span class="tag">${t}</span>`).join('')}<span class="meta">${showDate ? deDate(s.gd, true) + ' · ' : ''}${s.h}. HZ · ${esc(s.k == null ? 'ohne TW' : kLabel(s.k))}</span><span class="ed">Bearbeiten ›</span></button></li>`;
+  return `<li><button class="srow" data-act="editshot" data-gid="${esc(s.gid)}" data-id="${esc(s.id)}"><span class="rd ${s.r}"></span><span class="z">${ZONES[s.z].s}</span>${withNr && s.n != null ? `<b>#${s.n}</b>` : ''}<span>${RES[s.r]}${s.gz != null ? ' · ' + cellName(s.gz) : ''}${s.oz != null ? ' · ' + OZN[s.oz] : ''}${s.gs ? ' · Gegenstoß' : ''}${s.ev ? ' · 1vs1' : ''}${s.sh ? ' · Schlag-Hüftwurf' : ''}</span>${tags.map(t => `<span class="tag">${t}</span>`).join('')}<span class="meta">${showDate ? deDate(s.gd, true) + ' · ' : ''}${s.h}. HZ · ${esc(s.k == null ? 'ohne TW' : kLabel(s.k))}</span><span class="ed">Bearbeiten ›</span></button></li>`;
 }
 const legendRow = tip => `<div class="legend-row"><span><i class="lg-s"></i>gehalten</span><span><i class="lg-g"></i>Tor</span><span><i class="lg-m"></i>vorbei</span><span><i class="lg-k"></i>Kreis</span><span>Paradenquote: <i class="sw good"></i>ab 40 % <i class="sw mid"></i>25–39 % <i class="sw bad"></i>unter 25 %</span>${tip ? `<span class="tip">${tip}</span>` : ''}</div>`;
 
@@ -462,7 +1033,8 @@ function renderOverview(g, sh, filters, scope, nGames){
   const sitTbl = `<div class="tbl"><table><thead><tr><th>Situation</th><th>Aufs Tor</th><th>Paraden</th><th>Quote</th><th>Vorbei</th></tr></thead><tbody>
     <tr><td>Positionsangriff</td><td>${sPos.n}</td><td>${sPos.s}</td><td>${qCell(sPos)}</td><td>${sPos.m || ''}</td></tr>
     <tr><td>Gegenstoß</td><td>${sGs.n}</td><td>${sGs.s}</td><td>${qCell(sGs)}</td><td>${sGs.m || ''}</td></tr>
-    <tr><td>7-Meter</td><td>${s7.n}</td><td>${s7.s}</td><td>${qCell(s7)}</td><td>${s7.m || ''}</td></tr></tbody></table></div>`;
+    <tr><td>7-Meter</td><td>${s7.n}</td><td>${s7.s}</td><td>${qCell(s7)}</td><td>${s7.m || ''}</td></tr>
+    ${[['Kreis', sh.filter(s => s.z === 'KM')], ['1vs1', sh.filter(s => s.ev)], ['Schlag-Hüftwurf', sh.filter(s => s.sh)]].map(([l, x]) => { const a = agg(x); return `<tr><td>${l}</td><td>${a.n}</td><td>${a.s}</td><td>${qCell(a)}</td><td>${a.m || ''}</td></tr>`; }).join('')}</tbody></table></div>`;
 
   const h1 = agg(sh.filter(s => s.h === 1)), h2 = agg(sh.filter(s => s.h === 2));
 
@@ -484,14 +1056,15 @@ function renderOverview(g, sh, filters, scope, nGames){
       </div>
       <div class="card"><h3>Wurfbild Tor · alle Werferinnen</h3><div class="goalwrap">${goalHeat(sh, inc.length ? 'o-inc' : '')}</div>
         <p class="fine">Große Zahl = Tore, ✓ = gehalten, außen = vorbei</p></div>
+      ${wingCard(sh, 'o-w3', 'Außenwürfe in 3D')}
       <div class="card"><h3>Werferinnen</h3>${shooters}</div>
       <div class="card"><h3>Nach Abwurfposition</h3>${zoneTbl}</div>
       <div class="card"><h3>Torhüterinnen</h3>${keepersTbl}</div>
       <div class="card"><h3>Situationen</h3>${sitTbl}</div>
       ${inc.length ? `<div class="card" id="o-inc"><h3>Unvollständige Würfe · ${inc.length}</h3><p class="fine" style="margin:0 0 6px">Antippen, um Werferin oder Torzone nachzutragen.</p><ul class="slist">${inc.map(s => shotRow(s, showDate, true)).join('')}</ul></div>` : ''}
       <div class="card"><h3>Export</h3>
-        <button class="btn" data-act="export" ${g.shots.length ? '' : 'disabled'}>CSV exportieren</button>
-        <p class="fine">Alle Würfe dieses Spiels als Tabelle (Excel, Numbers).</p>
+        <div class="ex-row"><button class="btn" data-act="xlsx" ${sh.length ? '' : 'disabled'}>Excel: Wurfstatistik pro Position</button><button class="btn" data-act="pic" ${sh.length ? '' : 'disabled'}>Grafik als Bild</button><button class="btn" data-act="export" ${g.shots.length ? '' : 'disabled'}>CSV</button></div>
+        <p class="fine">Excel und Bild folgen den Filtern oben (Halbzeit, Torhüterin, Spiele). CSV: alle Würfe dieses Spiels.</p>
         ${S.csv ? `<textarea class="csvbox" id="csvbox" readonly aria-label="CSV-Daten">${esc(S.csv)}</textarea><p class="fine">Text antippen, „Alles auswählen“ und kopieren.</p>` : ''}
       </div>
     </section>
@@ -544,9 +1117,10 @@ function renderPlayer(g, sh, filters, scope, nGames){
         </div></div>
         <div class="halves"><span>Vorbei <b>${A.m}</b></span><span>Gegenstoß <b>${agg(her.filter(s => s.gs)).all}</b></span><span>7m <b>${zs['7M'].s}/${zs['7M'].n}</b></span>${showDate ? `<span>aus ${nGames} Spielen</span>` : ''}</div>
       </div>
-      <div class="card" id="p-goal"><div class="hrow"><h3>Wurfbild Tor · ${ctx}</h3>${S.pz ? `<button class="btn sm" data-act="pz" data-z="">Alle Positionen</button>` : ''}</div>
+      ${isWing(S.pz) ? wingCard(herZ, 'p-goal', `Wurfbild 3D · ${ctx}`, '<button class="btn sm" data-act="pz" data-z="">Alle Positionen</button>') : `<div class="card" id="p-goal"><div class="hrow"><h3>Wurfbild Tor · ${ctx}</h3>${S.pz ? `<button class="btn sm" data-act="pz" data-z="">Alle Positionen</button>` : ''}</div>
         <div class="goalwrap">${goalHeat(herZ, 'p-list')}</div>
         <p class="fine">Große Zahl = Tore, ✓ = gehalten, außen = vorbei · ${Az.n} aufs Tor${Az.m ? ', ' + Az.m + ' vorbei' : ''}</p></div>
+      ${wingCard(her, 'p-w3', 'Außenwürfe in 3D')}`}
       <div class="card"><h3>Abwurfpositionen</h3>
         ${posRows ? `<div class="tbl"><table><thead><tr><th>Position</th><th>Aufs Tor</th><th>Tore</th><th>Quote</th><th>Vorbei</th><th>Häufigste Ecke</th></tr></thead><tbody>${posRows}</tbody></table></div>
         <p class="fine">Zeile antippen, um das Wurfbild nach Position zu filtern.</p>` : '<p class="muted">Keine Würfe in dieser Auswahl.</p>'}</div>
@@ -568,10 +1142,10 @@ function newGameCard(p){
 
 function renderSheet(){
   if (S.edit && !shotRef(S.edit.gid, S.edit.id)){ closeSheet(); return; }
-  const mode = S.edit ? 'edit:' + S.edit.id : 'games';
+  const mode = S.pic ? 'pic' : S.edit ? 'edit:' + S.edit.id : 'games';
   const prev = sheet.querySelector('.sheet-body'), st = prev && sheet.dataset.mode === mode ? prev.scrollTop : 0;
   sheet.dataset.mode = mode;
-  sheet.innerHTML = S.edit ? editorHTML() : gamesSheetHTML();
+  sheet.innerHTML = S.pic ? picHTML() : S.edit ? editorHTML() : gamesSheetHTML();
   const nb = sheet.querySelector('.sheet-body'); if (nb) nb.scrollTop = st;
 }
 function shotRef(gid, id){ const g = S.games[gid]; if (!g) return null; const s = g.shots.find(x => x.id === id); return s ? {g, s} : null; }
@@ -600,6 +1174,8 @@ function editorHTML(){
         <button class="sit${d.z === '7M' ? ' on' : ''}" data-act="ed" data-f="p7" aria-pressed="${d.z === '7M'}">7-Meter</button>
         <button class="sit${d.gs ? ' on' : ''}" data-act="ed" data-f="gs" aria-pressed="${d.gs}">Gegenstoß</button>
         <button class="sit${d.z === 'KM' ? ' on' : ''}" data-act="ed" data-f="kr" aria-pressed="${d.z === 'KM'}">Kreis</button>
+        <button class="sit${d.ev ? ' on' : ''}" data-act="ed" data-f="ev" aria-pressed="${!!d.ev}">1vs1</button>
+        <button class="sit${d.sh ? ' on' : ''}" data-act="ed" data-f="sh" aria-pressed="${!!d.sh}">Schlag-Hüftwurf</button>
       </div>
       <div class="ed-row">${segE('h', [['1','1. HZ'],['2','2. HZ']], String(d.h))}${segE('k', kOpts, d.k == null ? '' : d.k)}</div>
       <div class="ed-row"><button class="btn danger" data-act="eddel">${e.del ? 'Wirklich löschen?' : 'Wurf löschen'}</button></div>
@@ -646,8 +1222,8 @@ function gamesSheetHTML(){
 let toastT = null;
 function toast(html){ toastEl.innerHTML = html; toastEl.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { toastEl.hidden = true; }, 1600); }
 function showHint(){ const h = $('#hint'); if (!h) return; h.hidden = false; h.classList.remove('shake'); void h.offsetWidth; h.classList.add('shake'); clearTimeout(showHint.t); showHint.t = setTimeout(() => { h.hidden = true; }, 1500); }
-function openSheet(){ S.sheet = true; S.edit = null; S.confirmDel = null; S.restoreMsg = ''; sheet.dataset.mode = ''; renderSheet(); sheet.hidden = false; const b = sheet.querySelector('.sheet-head .btn'); if (b) b.focus(); }
-function closeSheet(){ S.sheet = false; S.edit = null; S.confirmDel = null; sheet.dataset.mode = ''; sheet.hidden = true; sheet.innerHTML = ''; }
+function openSheet(){ S.sheet = true; S.edit = null; S.pic = null; S.confirmDel = null; S.restoreMsg = ''; sheet.dataset.mode = ''; renderSheet(); sheet.hidden = false; const b = sheet.querySelector('.sheet-head .btn'); if (b) b.focus(); }
+function closeSheet(){ S.sheet = false; S.edit = null; S.pic = null; S.confirmDel = null; sheet.dataset.mode = ''; sheet.hidden = true; sheet.innerHTML = ''; }
 function openEditor(gid, id){
   const r = shotRef(gid, id); if (!r) return;
   S.edit = {gid, id, d: clone(r.s), del: false}; S.sheet = true; sheet.dataset.mode = '';
@@ -660,7 +1236,9 @@ function editField(f, v){
   else if (f === 'n') d.n = v === '' ? null : +v;
   else if (f === 'gz'){ if (d.r === 'M') return; const i = +v; d.gz = d.gz === i ? null : i; }
   else if (f === 'oz'){ const i = +v; d.r = 'M'; d.gz = null; d.oz = d.oz === i ? null : i; }
-  else if (f === 'p7'){ if (d.z === '7M') d.z = zoneOf(d.x, d.y); else { d.z = '7M'; d.x = 0; d.y = 70; d.gs = false; } }
+  else if (f === 'p7'){ if (d.z === '7M') d.z = zoneOf(d.x, d.y); else { d.z = '7M'; d.x = 0; d.y = 70; d.gs = false; d.ev = false; } }
+  else if (f === 'ev'){ d.ev = !d.ev; if (d.ev && d.z === '7M') d.z = zoneOf(d.x, d.y); }
+  else if (f === 'sh') d.sh = !d.sh;
   else if (f === 'kr') d.z = d.z === 'KM' ? zoneOf(d.x, d.y) : 'KM';
   else if (f === 'gs'){ d.gs = !d.gs; if (d.gs && d.z === '7M') d.z = zoneOf(d.x, d.y); }
   else if (f === 'h') d.h = v === '2' ? 2 : 1;
@@ -704,6 +1282,7 @@ function tapCourt(svg, e){
   const g = cur(); if (!g) return;
   const r = svgXY(svg, e); if (!r) return;
   const [x, y] = r;
+  snap();
   S.sel = Object.assign({}, S.sel, {x, y, p7: false});
   keepAwake();
   renderMain();
@@ -734,7 +1313,8 @@ function commit(r, oz){
   if (!z){ showHint(); return; }
   const s = {id:uid('s'), t:Date.now(), h:g.half, k:g.keeperId, x: z === '7M' ? 0 : S.sel.x, y: z === '7M' ? 70 : S.sel.y, z,
     n:S.sel.n == null ? null : S.sel.n, gz: r === 'M' || S.sel.gz == null ? null : S.sel.gz,
-    oz: r === 'M' && Number.isInteger(oz) ? oz : null, r, gs:!!S.sel.gs};
+    oz: r === 'M' && Number.isInteger(oz) ? oz : null, r, gs:!!S.sel.gs, ev:!!S.sel.ev, sh:!!S.sel.sh};
+  S.undo.push({t: 'shot', gid: g.id, id: s.id, sel: clone(S.sel)});
   g.shots.push(s); saveGame(g);
   S.lastId = s.id; S.sel = {}; S.addOpen = false;
   render();
@@ -755,7 +1335,7 @@ async function saveFile(filename, text, mime){
     catch (e){ if (e && e.code === 'declined') return 'declined'; }
   }
   if (IN_CLAUDE) return 'fallback';                       // the claude.ai frame blocks other ways to save
-  const blob = new Blob([text], {type: mime});
+  const blob = text instanceof Blob ? text : new Blob([text], {type: mime});
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare){   // iPad: share sheet → "In Dateien sichern"
     try {
       const file = new File([blob], filename, {type: mime});
@@ -819,12 +1399,12 @@ async function readBackupFile(file){
 
 async function doExport(){
   const g = cur(); if (!g || !g.shots.length) return;
-  const rows = [['Datum','Gegner','Halbzeit','Torhüterin','Werferin','Abwurfposition','Situation','Torzone','Ergebnis','x (m)','y (m)','Uhrzeit']];
+  const rows = [['Datum','Gegner','Halbzeit','Torhüterin','Werferin','Abwurfposition','Situation','1vs1','Schlag-Hüftwurf','Torzone','Ergebnis','x (m)','y (m)','Uhrzeit']];
   const m = v => (v / 10).toFixed(1).replace('.', ',');
   for (const s of g.shots){
     const t = new Date(s.t);
     rows.push([deDate(g.date), g.opp, s.h + '. HZ', s.k == null ? '' : kLabel(s.k), s.n == null ? '' : s.n, ZONES[s.z].name,
-      s.z === '7M' ? '7-Meter' : s.gs ? 'Gegenstoß' : 'Positionsangriff', s.gz != null ? cellName(s.gz) : s.oz != null ? OZN[s.oz] : '', RES[s.r],
+      s.z === '7M' ? '7-Meter' : s.gs ? 'Gegenstoß' : 'Positionsangriff', s.ev ? 'ja' : '', s.sh ? 'ja' : '', s.gz != null ? cellName(s.gz) : s.oz != null ? OZN[s.oz] : '', RES[s.r],
       m(s.x), m(s.y), s.t ? String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') : '']);
   }
   const text = rows.map(r => r.map(c => { const v = String(c); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(';')).join('\r\n');
@@ -859,17 +1439,22 @@ document.addEventListener('click', e => {
     case 'half': if (g){ g.half = +el.dataset.h; saveGame(g); render(); } break;
     case 'keeper': if (g){ g.keeperId = el.dataset.k; saveGame(g); render(); } break;
     case 'view': S.view = el.dataset.v; S.csv = null; render(); break;
-    case 'num': { const n = +el.dataset.n; S.sel.n = S.sel.n === n ? null : n; renderMain(); break; }
+    case 'num': { snap(); const n = +el.dataset.n; S.sel.n = S.sel.n === n ? null : n; renderMain(); break; }
     case 'addnum': S.addOpen = !S.addOpen; renderMain(); break;
-    case 'cell': { const c = +el.dataset.c; S.sel.gz = S.sel.gz === c ? null : c; renderMain(); break; }
-    case 'p7': if (S.sel.p7) S.sel.p7 = false; else { S.sel.p7 = true; S.sel.x = S.sel.y = null; S.sel.gs = false; S.sel.kr = false; } renderMain(); break;
-    case 'gs': S.sel.p7 = false; S.sel.gs = !S.sel.gs; renderMain(); break;
-    case 'kr': S.sel.p7 = false; S.sel.kr = !S.sel.kr; renderMain(); break;
+    case 'cell': { snap(); const c = +el.dataset.c; S.sel.gz = S.sel.gz === c ? null : c; renderMain(); break; }
+    case 'p7': snap(); if (S.sel.p7) S.sel.p7 = false; else { S.sel.p7 = true; S.sel.x = S.sel.y = null; S.sel.gs = false; S.sel.kr = false; S.sel.ev = false; } renderMain(); break;
+    case 'gs': snap(); S.sel.p7 = false; S.sel.gs = !S.sel.gs; renderMain(); break;
+    case 'kr': snap(); S.sel.p7 = false; S.sel.kr = !S.sel.kr; renderMain(); break;
+    case 'ev': snap(); S.sel.p7 = false; S.sel.ev = !S.sel.ev; renderMain(); break;
+    case 'sh': snap(); S.sel.sh = !S.sel.sh; renderMain(); break;
     case 'miss': commit('M', +el.dataset.o); break;
-    case 'clearsel': S.sel = {}; renderMain(); break;
+    case 'clearsel': snap(); S.sel = {}; renderMain(); break;
     case 'commit': commit(el.dataset.r); break;
     case 'wurfbild': openPlayer(+el.dataset.n); break;
-    case 'undo': if (g && g.shots.length){ const s = g.shots.pop(); if (S.lastId === s.id) S.lastId = null; saveGame(g); render(); toast(`Letzten Wurf gelöscht (${ZONES[s.z].s}${s.n != null ? ' #' + s.n : ''})`); } break;
+    case 'undo': undoStep(); break;
+    case 'pic': doPicture(); break;
+    case 'picsave': if (S.pic) saveFile(S.pic.name, S.pic.blob, 'image/png').then(r => { if (r === 'saved') toast('Bild gespeichert'); else if (r === 'fallback') toast('Hier bitte das Bild lange antippen und sichern'); }); break;
+    case 'xlsx': doExcel(); break;
     case 'editshot': openEditor(el.dataset.gid, el.dataset.id); break;
     case 'ed': editField(el.dataset.f, el.dataset.v); break;
     case 'edsave': saveEdit(); break;
@@ -884,9 +1469,13 @@ document.addEventListener('click', e => {
     case 'pz': S.pz = !el.dataset.z || S.pz === el.dataset.z ? null : el.dataset.z; renderMain();
       if (el.tagName === 'TR'){ const c = document.getElementById('p-goal'); if (c) c.scrollIntoView({block:'nearest'}); } break;
     case 'export': doExport(); break;
+    case 'w3side': S.w3.side = el.dataset.v; renderMain(); break;
+    case 'w3view': S.w3.view = el.dataset.v; renderMain(); break;
+    case 'w3reset': delete S.w3.rot[el.dataset.k]; renderMain(); break;
+    case 't3d': S.pref3d = !S.pref3d; lsSet('hbsa:v1:pref3d', S.pref3d); renderMain(); break;
     case 'backup': doBackup(); break;
     case 'restore': { const i = document.getElementById('restore-file'); if (i){ i.value = ''; i.click(); } break; }
-    case 'open': S.currentId = el.dataset.id; S.sel = {}; S.lastId = null; S.f = {h:'all', k:'all'}; S.scope = 'game'; S.pn = null; S.pz = null; S.csv = null; ensureCurrent(); persistLocal(); closeSheet(); render(); break;
+    case 'open': S.currentId = el.dataset.id; S.sel = {}; S.undo = []; S.lastId = null; S.f = {h:'all', k:'all'}; S.scope = 'game'; S.pn = null; S.pz = null; S.csv = null; ensureCurrent(); persistLocal(); closeSheet(); render(); break;
     case 'del': if (S.confirmDel === el.dataset.id){ deleteGame(el.dataset.id); S.confirmDel = null; render(); } else { S.confirmDel = el.dataset.id; renderSheet(); } break;
     case 'kadd': S.settings.keepers.push({id:uid('k'), name:'', nr:Math.min(99, Math.max(0, ...S.settings.keepers.map(k => k.nr)) + 1)}); saveSettings(); render(); break;
     case 'kdel': if (S.settings.keepers.length > 1){ S.settings.keepers = S.settings.keepers.filter(k => k.id !== el.dataset.id); saveSettings(); ensureCurrent(); render(); } break;
@@ -902,12 +1491,12 @@ document.addEventListener('submit', e => {
     const id = uid('g');
     const ng = {v:3, id, opp:opp.slice(0, 40), date:f.elements.date.value || todayISO(), roster:parseNums(f.elements.roster.value), half:1,
       keeperId:S.settings.keepers[0] ? S.settings.keepers[0].id : null, shots:[], created:Date.now(), updated:Date.now(), example:false};
-    S.games[id] = ng; S.currentId = id; S.sel = {}; S.lastId = null; S.view = 'capture'; S.f = {h:'all', k:'all'}; S.scope = 'game'; S.pn = null; S.pz = null;
+    S.games[id] = ng; S.currentId = id; S.sel = {}; S.undo = []; S.lastId = null; S.view = 'capture'; S.f = {h:'all', k:'all'}; S.scope = 'game'; S.pn = null; S.pz = null;
     saveGame(ng); closeSheet(); render();
     toast(`Spiel gegen ${esc(ng.opp)} angelegt`);
   } else if (t === 'addnum' && g){
     const n = parseInt(f.elements.nr.value, 10);
-    if (Number.isInteger(n) && n >= 0 && n <= 99){ if (!g.roster.includes(n)){ g.roster.push(n); g.roster.sort((a, b) => a - b); saveGame(g); } S.sel.n = n; }
+    if (Number.isInteger(n) && n >= 0 && n <= 99){ if (!g.roster.includes(n)){ g.roster.push(n); g.roster.sort((a, b) => a - b); saveGame(g); } snap(); S.sel.n = n; }
     S.addOpen = false; renderMain();
   } else if (t === 'editgame' && g){
     g.opp = (f.elements.opp.value.trim() || g.opp).slice(0, 40);
@@ -944,6 +1533,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 S.settings = normSettings(lsGet(K.settings, null)) || clone(DEFAULT_SETTINGS);
 const lg = lsGet(K.games, {});
 if (lg && typeof lg === 'object') for (const id in lg){ const g = normGame(lg[id]); if (g) S.games[g.id] = g; }
+S.pref3d = lsGet('hbsa:v1:pref3d', true) !== false;
 S.currentId = lsGet(K.current, null);
 ensureCurrent();
 render();
