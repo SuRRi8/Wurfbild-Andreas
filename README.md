@@ -4,6 +4,14 @@ Torwart-Statistik fürs iPad. Pro Wurf erfasst du die Abwurfposition auf dem Fel
 
 Die App ist eine reine Web-App ohne Server. Sie läuft auf GitHub Pages, lässt sich auf dem iPad zum Home-Bildschirm hinzufügen und funktioniert danach auch offline.
 
+## Neu in Version 1.3
+
+- **3D-Tor beim Erfassen für alle Positionen:** Das Tor steht zuerst frontal da und dreht sich nach dem Antippen der Wurfposition in Richtung der Werferin, auch bei Kreis und 7-Meter. Aus der Mitte entspricht die Drehung dem echten Winkel. Zu den Außen hin dreht es weniger stark, damit alle Zonen gut antippbar bleiben. Das Tor nutzt den freien Platz rechts und ist größer als vorher. Die Zonen neben dem Tor sind mit „drüber“ und „vorbei“ beschriftet. „Flach“ schaltet auf das normale Raster um.
+- **Torwinkel auf dem Feld für jede Position:** Ein Keil vom Wurfpunkt zu den Pfosten zeigt den sichtbaren Torwinkel in Grad.
+- **Auswertung „Außen & Rückraum in 3D“:** Die 3D-Karte gibt es jetzt auch für Rückraum links, Mitte und rechts. Bei RL und RR zeigt die Tabelle kurze und lange Ecke, bei RM links, Mitte und rechts. Unter „Pro Spielerin“ zeigt ein Tipp auf RL, RM oder RR ihr Wurfbild in 3D. „Als Bild“ übernimmt die gewählte Position.
+- **Wurftrail in allen Ansichten:** Die Flugbahnen sind jetzt auch in „Sicht Werferin“ zu sehen. Sie beginnen blass an der Hand und werden bis ins Ziel kräftig.
+- **Excel:** Die Spalten „Tore kurze Ecke“ und „Tore lange Ecke“ gibt es jetzt auch für Rückraum links und rechts.
+
 ## Neu in Version 1.2
 
 - **3D-Tor für Außenwürfe:** Bei Linksaußen und Rechtsaußen zeigt die Erfassung das Tor schräg aus Sicht der Werferin, mit kurzer und langer Ecke. Auf dem Feld erscheint der sichtbare Torwinkel in Grad. Die Auswertung hat die Karte „Außenwürfe in 3D“ mit den Ansichten „Sicht Werferin“, „Schräg“ und „Von oben“ (seitlich ziehen dreht das Tor) und eine Tabelle Tore je Ecke und Höhe.
