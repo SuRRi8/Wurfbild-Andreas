@@ -1,4 +1,4 @@
-/* Handball Scoring App 1.2.0 */
+/* Handball Scoring App 1.3.0 */
 (function(){
 'use strict';
 
@@ -8,7 +8,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp
 const clone = o => JSON.parse(JSON.stringify(o));
 const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const PCT = ' %';
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 // Inside claude.ai the viewer provides cloud storage; as a stand-alone web app everything stays on the device.
 const IN_CLAUDE = !!(window.claude && typeof window.claude.use === 'function');
 const LOCAL_STATE = IN_CLAUDE ? 'local' : 'device';
@@ -303,10 +303,14 @@ function camLook(eye, target, fov){
   const fw = V3.norm(V3.sub(target, eye)), rt = V3.norm(V3.cross(fw, [0, 1, 0])), up = V3.cross(rt, fw), f = 1 / Math.tan(fov * DEG / 2);
   return {eye, f, p(q){ const d = V3.sub(q, eye), z = V3.dot(d, fw); return [f * V3.dot(d, rt) / z, -f * V3.dot(d, up) / z, z]; }};
 }
-function camOrbit(th, ph, R, fov){
-  return camLook([R * Math.sin(th * DEG) * Math.cos(ph * DEG), 1 + R * Math.sin(ph * DEG), R * Math.cos(th * DEG) * Math.cos(ph * DEG)], [0, 1, 0], fov);
+function camOrbit(th, ph, R, fov, c){   // around c (default: middle of the goal)
+  c = c || [0, 1, 0];
+  return camLook([c[0] + R * Math.sin(th * DEG) * Math.cos(ph * DEG), c[1] + R * Math.sin(ph * DEG), c[2] + R * Math.cos(th * DEG) * Math.cos(ph * DEG)], c, fov);
 }
 const azim = (x, z) => Math.atan2(x, z) / DEG;      // 0 = straight in front of the goal
+// capture: the goal turns with the throwing angle, 1:1 near the middle and softly limited towards the wings,
+// so even from Außen the 18 zones stay wide enough to tap (a smaller box turns less)
+const capTurn = (th, w, h) => { const M = Math.min(w < 300 ? 36 : 44, Math.max(30, 30 + (h - 180) * 0.12)); return M * Math.tanh(th / M); };
 // visible goal angle from a throwing point on the floor (degrees): between the lines to both posts
 function shotAngle(x, z){ const ax = -1.5 - x, bx = 1.5 - x; return Math.acos(Math.max(-1, Math.min(1, (ax * bx + z * z) / (Math.hypot(ax, z) * Math.hypot(bx, z))))) / DEG; }
 // near ("kurze") corner = the half of the goal on the shooter's side
@@ -318,9 +322,9 @@ function target3(s){
   if (s.r === 'M' && s.oz != null){ const z = OZ3[s.oz]; return [(z[0] + z[1]) / 2 + j[0] * (s.oz < 3 ? 0.35 : 0.04), (z[2] + z[3]) / 2 + j[1] * (s.oz < 3 ? 0.1 : 0.55), 0]; }
   return null;
 }
-function arc3(a, b, n){   // ball path: straight line in plan, slight lift in the middle
-  const pts = [];
-  for (let i = 0; i <= n; i++){ const t = i / n; pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t + 0.35 * 4 * t * (1 - t), a[2] + (b[2] - a[2]) * t]); }
+function arc3(a, b, n, lift){   // ball path: straight line in plan, slight lift in the middle
+  const pts = [], L = lift == null ? 0.35 : lift;
+  for (let i = 0; i <= n; i++){ const t = i / n; pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t + L * 4 * t * (1 - t), a[2] + (b[2] - a[2]) * t]); }
   return pts;
 }
 function dLine(r){            // 6 m / 9 m line: quarter circles around the posts + straight part
@@ -332,18 +336,25 @@ function dLine(r){            // 6 m / 9 m line: quarter circles around the post
 
 // o: {w, h, view:'werf'|'schraeg'|'tw'|'cap', side, shots, rel:[x,z] (capture), selGz, hist, th, ph}
 function scene3d(o){
-  const W = o.w, H = o.h, side = o.side || 'LA';
+  const W = o.w, H = o.h, cap = o.view === 'cap', free = cap && !o.rel;   // free: capture without a throwing position yet
   const rels = o.shots.map(s => [s.x / 10, s.y / 10]);
-  const rp = o.rel || (rels.length ? [rels.reduce((a, r) => a + r[0], 0) / rels.length, rels.reduce((a, r) => a + r[1], 0) / rels.length] : [side === 'RA' ? 8.4 : -8.4, 2.6]);
+  const rp = o.rel || (free ? [0, 9] : rels.length ? [rels.reduce((a, r) => a + r[0], 0) / rels.length, rels.reduce((a, r) => a + r[1], 0) / rels.length] : [o.side === 'RA' ? 8.4 : -8.4, 2.6]);
   const thS = azim(rp[0], rp[1]), dist = Math.hypot(rp[0], rp[1]);
+  // near ("kurze") side: wing cards say it, in capture it follows the throwing point (none from the middle)
+  const side = cap ? (free || Math.abs(thS) < 12 ? null : rp[0] < 0 ? 'LA' : 'RA') : (o.side === undefined ? 'LA' : o.side);
   // camera presets; all of them orbit around the goal, so a sideways drag turns any of them
-  let orbit, fitRel = false;
-  if (o.view === 'cap'){ const mx = W < 300 ? 24 : 32; orbit = [Math.max(-mx, Math.min(mx, thS * 0.42)), 11, 7, 36]; }   // small box: turn less, zones stay tappable
-  else if (o.view === 'werf'){ const R = dist + 1.8; orbit = [thS, Math.asin(Math.min(0.9, 0.55 / R)) / DEG, R, 30]; }
-  else if (o.view === 'oben'){ orbit = [thS * 0.3, 58, 12, 38]; fitRel = true; }
-  else orbit = [thS * 0.6, 18, 7.5, 36];
+  let orbit, fitRel = false, ctr = null;
+  if (cap) orbit = [free ? 0 : capTurn(thS, W, H), 11, 7, 36];
+  else if (o.view === 'werf'){ const R = dist + 3; orbit = [thS, Math.asin(Math.min(0.9, 3 / R)) / DEG, R, 30]; }   // behind and above the shooter: her paths rise from the bottom into the goal
+  else if (o.view === 'oben'){
+    // Rückraum: high above the middle between goal and throwing points, so both show at a similar size
+    if (Math.abs(thS) < 50 && dist > 7){ orbit = [thS * 0.3, 48, 12 + dist, 28]; ctr = [rp[0] * 0.4, 0.6, rp[1] * 0.4]; }
+    else orbit = [thS * 0.3, 58, 12, 38];
+    fitRel = true;
+  }
+  else { const t = thS * 0.6; orbit = [Math.sign(t || 1) * Math.max(24, Math.abs(t)), 18, Math.max(7.5, dist * 0.85), 36]; }   // from the middle still turned, so the flight paths show depth
   if (o.th != null){ orbit[0] = o.th; orbit[1] = o.ph; }
-  const cam = camOrbit(orbit[0], orbit[1], orbit[2], orbit[3]);
+  const cam = camOrbit(orbit[0], orbit[1], orbit[2], orbit[3], ctr);
   o.orbit = orbit;
 
   // fit what matters into the box
@@ -353,8 +364,9 @@ function scene3d(o){
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (const q of fit){ const p = cam.p(q); if (p[2] < 0.3) continue; x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
   const pad = o.view === 'cap' ? 10 : o.view === 'schraeg' ? Math.max(26, W * 0.09) : 24;
-  const sc = Math.min((W - 2 * pad) / Math.max(1e-6, x1 - x0), (H - 2 * pad) / Math.max(1e-6, y1 - y0));
-  const ox = W / 2 - sc * (x0 + x1) / 2, oy = H / 2 - sc * (y0 + y1) / 2 + (o.view === 'cap' ? 4 : 0);
+  const padT = o.chip ? Math.max(pad, 50) : pad;   // analysis cards: the angle chip sits on top, keep the goal below it
+  const sc = Math.min((W - 2 * pad) / Math.max(1e-6, x1 - x0), (H - padT - pad) / Math.max(1e-6, y1 - y0));
+  const ox = W / 2 - sc * (x0 + x1) / 2, oy = (padT + H - pad) / 2 - sc * (y0 + y1) / 2 + (o.view === 'cap' ? 4 : 0);
   const P = q => { const p = cam.p(q); return p[2] < 0.25 ? null : [ox + sc * p[0], oy + sc * p[1], p[2]]; };
   const pxw = (q, m) => { const p = cam.p(q); return p[2] < 0.25 ? 0 : sc * cam.f * m / p[2]; };   // metres → pixels at that depth
   const fx = n => n.toFixed(1);
@@ -401,10 +413,20 @@ function scene3d(o){
     const f = poly([[z[0], z[3], 0.001], [z[1], z[3], 0.001], [z[1], z[2], 0.001], [z[0], z[2], 0.001]], attrs); if (f){ f.oz = i; faces.push(f); }
   });
   faces.sort((a, b) => b.d - a.d);
-  for (const f of faces) out.push(f.s);
+  const tapF = f => f.cell != null || f.oz != null;
+  // capture: the camera is always in front of the goal line, so the net lies behind the zones. The zones get their own
+  // layer in a fixed order: turning the goal only moves them, and a tap during the turn still lands.
+  for (const f of faces) if (!cap || !tapF(f)) out.push(f.s);
   // net mesh lines on the back
   for (let x = -1.25; x < 1.5; x += 0.25) out.push(polyline([[x, 0, -1], [x, 2, -0.8]], 'g3-netl np'));
   for (let y = 0.25; y < 2; y += 0.25) out.push(polyline([[-1.5, y, -1 + y * 0.1], [1.5, y, -1 + y * 0.1]], 'g3-netl np'));
+  const iFront = out.length, tapKey = f => f.cell != null ? f.cell : 20 + f.oz;
+  const taps = cap ? faces.filter(tapF).sort((a, b) => tapKey(a) - tapKey(b)).map(f => f.s).join('') : '';
+  if (cap) for (const f of faces){   // say what the outside zones are
+    if (f.oz == null || f.area < 260) continue;
+    out.push(f.oz < 3 ? `<text class="g3-ozl np" x="${fx(f.c[0])}" y="${fx(f.c[1] + 4)}">drüber</text>`
+      : `<text class="g3-ozl np" transform="translate(${fx(f.c[0] + 4)},${fx(f.c[1])}) rotate(-90)">vorbei</text>`);
+  }
 
   // counts in the zones (analysis), only where the zone is big enough to read
   if (o.view !== 'cap') for (const f of faces){
@@ -430,10 +452,21 @@ function scene3d(o){
   out.push(polyline([[-1.5, 0, 0], [-1.5, 0, -1], [1.5, 0, -1], [1.5, 0, 0]], 'g3-netl strong np'));
   frame([-1.54, 0, 0], [-1.54, 2.04, 0], 10); frame([1.54, 0, 0], [1.54, 2.04, 0], 10); frame([-1.58, 2.04, 0], [1.58, 2.04, 0], 15);
 
-  // ball paths and where they ended
+  // ball paths ("Wurftrail"): faint at the hand, full colour where the ball ended
+  const trail = (ps3, cls) => {
+    const ps = ps3.map(P), n = ps.length - 1; let h = '';
+    for (let i = 0; i < n; i += 2){
+      const a = ps[i], m = ps[i + 1], b = ps[Math.min(n, i + 2)]; if (!a || !m || !b) continue;
+      h += `<path class="${cls}" d="M${fx(a[0])},${fx(a[1])}L${fx(m[0])},${fx(m[1])}L${fx(b[0])},${fx(b[1])}" style="stroke-opacity:${(0.25 + 0.7 * Math.min(n, i + 2) / n).toFixed(2)}"/>`;
+    }
+    return h;
+  };
   const mark = (s, cls) => {
     const t = target3(s); if (!t) return;
-    if (o.view !== 'werf') out.push(polyline(arc3([s.x / 10, REL_H, s.y / 10], t, 24), `g3-tr ${s.r}${cls || ''} np`));   // from the shooter's eye: only where it ended
+    // seen from behind the shooter a flatter path reads better
+    const path = arc3([s.x / 10, REL_H, s.y / 10], t, 24, o.view === 'werf' ? 0.1 : null);
+    if (cap){ if (!free) out.push(polyline(path, `g3-tr ${s.r}${cls || ''} np`)); }
+    else out.push(trail(path, `g3-tr ${s.r} np`));
     const p = P(t); if (!p) return;
     const r = Math.max(3.2, Math.min(7, pxw(t, 0.11)));
     if (cls === ' sel') out.push(`<circle class="g3-sel np" cx="${fx(p[0])}" cy="${fx(p[1])}" r="${fx(r + 1)}"/>`);
@@ -444,7 +477,7 @@ function scene3d(o){
   if (o.view === 'cap'){
     for (const s of (o.hist || [])){ const t = target3(s); const p = t && P(t); if (p) out.push(`<circle class="g3-h ${s.r} np" cx="${fx(p[0])}" cy="${fx(p[1])}" r="4"/>`); }
     if (o.selGz != null) mark({id: 'sel', x: rp[0] * 10, y: rp[1] * 10, gz: o.selGz, r: 'S'}, ' sel');
-    else out.push(polyline(arc3([rp[0], REL_H, rp[1]], [0, 1, 0], 24), 'g3-tr aim np'));
+    else if (!free) out.push(polyline(arc3([rp[0], REL_H, rp[1]], [0, 1, 0], 24), 'g3-tr aim np'));
   } else for (const s of o.shots) mark(s);
 
   // which corner is which
@@ -456,13 +489,14 @@ function scene3d(o){
     out.push(`<text class="g3-lab np" x="${fx(x)}" y="${fx(Math.max(16, Math.min(H - 8, p[1] + 4)))}" text-anchor="${anchor}">${t}</text>`);
   };
   const pn = P([nearX, 0, 0]), pf = P([-nearX, 0, 0]);
-  if (pn && pf){
+  if (side && pn && pf){
     const nearLeft = pn[0] < pf[0];
     lab([nearX, -0.02, 0.35], 'kurze Ecke', nearLeft ? 'end' : 'start');
     lab([-nearX, -0.02, 0.35], 'lange Ecke', nearLeft ? 'start' : 'end');
   }
-  const VN = {werf: 'aus Sicht der Werferin', schraeg: 'schräg von der Außenposition', oben: 'von oben', cap: 'von der Außenposition'};
-  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Tor in 3D ${VN[o.view] || ''}">${out.join('')}</svg>`;
+  const VN = {werf: 'aus Sicht der Werferin', schraeg: 'schräg von der Seite', oben: 'von oben', cap: 'gedreht wie von der Wurfposition'};
+  const body = cap ? `<g class="g3-back">${out.slice(0, iFront).join('')}</g><g class="g3-taps">${taps}</g><g class="g3-front">${out.slice(iFront).join('')}</g>` : out.join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Tor in 3D ${VN[o.view] || ''}">${body}</svg>`;
 }
 
 /* figures are drawn after layout, at their real pixel size */
@@ -473,43 +507,85 @@ function figHTML(id, opts, cls){
   const fig = `<div class="fig3d ${cls || ''}" id="${id}"${cls === 'ana' ? ' data-drag="1"' : ''}></div>`;
   return cls === 'cap' ? `<div class="fig3d-box">${fig}</div>` : fig;
 }
+let capTh = 0;                                                  // last drawn turn of the capture goal
+const calm = () => window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
 function drawFig(el, force){
   const o = FIGS.get(el.id); if (!o) return;
   const w = Math.round(el.clientWidth), h = Math.round(el.clientHeight); if (!w || !h) return;
   if (el.dataset.sz === w + 'x' + h && !force) return;          // the observer's first call: nothing changed, keep the drawn zones
   el.dataset.sz = w + 'x' + h;
+  if (o.view === 'cap') return turnCap(el, o, w, h);
   try { el.innerHTML = scene3d(Object.assign(o, {w, h})); } catch (e){ el.textContent = ''; }
+}
+function turnCap(el, o, w, h){
+  const to = o.rel ? capTurn(azim(o.rel[0], o.rel[1]), w, h) : 0, from = capTh, tok = el.turn = {};
+  capTh = to;
+  const draw = th => { o.th = th; o.ph = 11; el.dataset.turn = th.toFixed(2); try { capFrame(el, scene3d(Object.assign(o, {w, h}))); } catch (e){ el.textContent = ''; } };
+  if (Math.abs(to - from) < 1 || calm() || !window.requestAnimationFrame){ draw(to); return; }
+  const t0 = performance.now(), D = 120 + 3 * Math.min(60, Math.abs(to - from));   // 0.15–0.3 s
+  draw(from);
+  const step = now => {
+    if (el.turn !== tok || !el.isConnected) return;
+    const k = Math.min(1, (now - t0) / D), e = 1 - Math.pow(1 - k, 3);
+    draw(k < 1 ? from + (to - from) * e : to);
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+// next picture of the turning goal: back and front layers are swapped, the tappable zones stay and only move
+function capFrame(el, html){
+  const svg = el.firstElementChild, t = document.createElement('div');
+  t.innerHTML = html;
+  const n = t.firstElementChild, live = svg && svg.querySelector('.g3-taps');
+  const lp = live ? live.children : [], np = n.querySelector('.g3-taps').children;
+  if (!live || lp.length !== np.length || [...np].some((q, i) => lp[i].getAttribute('aria-label') !== q.getAttribute('aria-label'))){ el.textContent = ''; el.appendChild(n); return; }
+  for (const a of ['viewBox', 'width', 'height']) svg.setAttribute(a, n.getAttribute(a));
+  svg.replaceChild(n.querySelector('.g3-back'), svg.querySelector('.g3-back'));
+  svg.replaceChild(n.querySelector('.g3-front'), svg.querySelector('.g3-front'));
+  [...np].forEach((q, i) => { lp[i].setAttribute('points', q.getAttribute('points')); lp[i].setAttribute('class', q.getAttribute('class')); });
 }
 function drawFigs(root){
   if (figRO) figRO.disconnect();
   if (!figRO && 'ResizeObserver' in window) figRO = new ResizeObserver(es => { for (const e of es) drawFig(e.target); });
   for (const el of root.querySelectorAll('.fig3d')){ drawFig(el); if (figRO) figRO.observe(el); }
 }
-function wingStats(ws, side){
-  const rows = [0, 1, 2].map(r => [true, false].map(near => agg(ws.filter(s => s.gz != null && Math.floor(s.gz / 6) === r && nearCol(s.gz % 6, side) === near))));
-  const tot = [true, false].map(near => agg(ws.filter(s => s.gz != null && nearCol(s.gz % 6, side) === near)));
+const Z3 = ['LA', 'RL', 'RM', 'RR', 'RA'];                       // analysis in 3D: Außen and Rückraum
+const has3d = z => Z3.includes(z);
+const sideOf = z => z === 'LA' || z === 'RL' ? 'LA' : z === 'RA' || z === 'RR' ? 'RA' : null;   // shooter's side = near corner; none from the middle
+// goal columns in the table: near / far corner; from the middle left / centre / right (as seen from the court)
+const colsOf = z => { const sd = sideOf(z); return sd ? [['Kurze Ecke', c => nearCol(c, sd)], ['Lange Ecke', c => !nearCol(c, sd)]] : [['Links', c => c <= 1], ['Mitte', c => c === 2 || c === 3], ['Rechts', c => c >= 4]]; };
+function pick3d(list){   // the chosen position, else the one with most throws
+  const zs = Z3.filter(z => list.some(s => s.z === z)); if (!zs.length) return null;
+  if (zs.includes(S.w3.side)) return S.w3.side;
+  const n = z => list.filter(s => s.z === z).length;
+  return zs.reduce((a, z) => n(z) > n(a) ? z : a);
+}
+function cornerStats(ws, cols){
+  const rows = [0, 1, 2].map(r => cols.map(([, f]) => agg(ws.filter(s => s.gz != null && Math.floor(s.gz / 6) === r && f(s.gz % 6)))));
+  const tot = cols.map(([, f]) => agg(ws.filter(s => s.gz != null && f(s.gz % 6))));
   return {rows, tot};
 }
-function wingCard(list, idBase, title, extra){
-  const sides = WINGZ.filter(z => list.some(s => s.z === z));
-  if (!sides.length) return '';
-  const side = sides.includes(S.w3.side) ? S.w3.side : sides[0];
-  const ws = list.filter(s => s.z === side), A = agg(ws), st = wingStats(ws, side);
+function card3d(list, idBase, title, extra){
+  const zs = Z3.filter(z => list.some(s => s.z === z));
+  if (!zs.length) return '';
+  const z = pick3d(list), side = sideOf(z), cols = colsOf(z);
+  const ws = list.filter(s => s.z === z), A = agg(ws), st = cornerStats(ws, cols);
   const ang = ws.reduce((a, s) => a + shotAngle(s.x / 10, s.y / 10), 0) / Math.max(1, ws.length);
   const noZ = ws.filter(s => s.r !== 'M' && s.gz == null).length;
-  const rk = idBase + ':' + side + ':' + S.w3.view, rot = S.w3.rot[rk];
+  const rk = idBase + ':' + z + ':' + S.w3.view, rot = S.w3.rot[rk];
   const cell = a => a.n ? `<b>${a.g}</b><span>/${a.n}</span>` : '<span class="muted">–</span>';
-  const segB = (act, opts, cur) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button class="${cur === v ? 'on' : ''}" data-act="${act}" data-v="${v}" aria-pressed="${cur === v}">${l}</button>`).join('')}</div>`;
+  const segB = (act, opts, cur) => `<div class="seg" role="group">${opts.map(([v, l, t]) => `<button class="${cur === v ? 'on' : ''}" data-act="${act}" data-v="${v}" aria-pressed="${cur === v}"${t ? ` title="${t}" aria-label="${t}"` : ''}>${l}</button>`).join('')}</div>`;
+  const nOf = q => list.filter(s => s.z === q).length;
   return `<div class="card" id="${idBase}">
-    <div class="hrow"><h3>${title}</h3><span class="ph-acts">${sides.length > 1 ? segB('w3side', sides.map(z => [z, `${ZONES[z].name} ${list.filter(s => s.z === z).length}`]), side) : `<span class="legend">${ZONES[side].name} · ${ws.length} Würfe</span>`}${extra || ''}</span></div>
+    <div class="hrow"><h3>${title}</h3><span class="ph-acts">${zs.length > 1 ? segB('w3side', zs.map(q => [q, `${ZONES[q].s} ${nOf(q)}`, `${ZONES[q].name}: ${nOf(q)} Würfe`]), z) : `<span class="legend">${ZONES[z].name} · ${ws.length} Würfe</span>`}${extra || ''}</span></div>
     <div class="w3-views">${segB('w3view', [['werf', 'Sicht Werferin'], ['schraeg', 'Schräg'], ['oben', 'Von oben']], S.w3.view)}${rot ? `<button class="linkbtn" data-act="w3reset" data-k="${rk}">Ansicht zurücksetzen</button>` : ''}</div>
-    <div class="fig3d-wrap">${figHTML(idBase + '-fig', {view: S.w3.view, side, shots: ws, th: rot ? rot[0] : null, ph: rot ? rot[1] : null, rk}, 'ana')}<span class="w3-ang">${ws.length > 1 ? 'Ø ' : ''}sichtbarer Torwinkel <b>${Math.round(ang)}°</b> · frontal aus 9 m: 19°</span></div>
-    <div class="w3-grid" role="table" aria-label="Tore je Ecke">
-      <span></span><span class="h">Kurze Ecke</span><span class="h">Lange Ecke</span>
-      ${['oben', 'Mitte', 'unten'].map((r, i) => `<span class="h r">${r}</span><span class="c">${cell(st.rows[i][0])}</span><span class="c">${cell(st.rows[i][1])}</span>`).join('')}
-      <span class="h r">Quote</span><span class="c q">${pctTxt(st.tot[0])}</span><span class="c q">${pctTxt(st.tot[1])}</span>
+    <div class="fig3d-wrap">${figHTML(idBase + '-fig', {view: S.w3.view, side, shots: ws, th: rot ? rot[0] : null, ph: rot ? rot[1] : null, rk, chip: true}, 'ana')}<span class="w3-ang">${zs.length > 1 ? ZONES[z].name + ' · ' : ''}${ws.length > 1 ? 'Ø ' : ''}sichtbarer Torwinkel <b>${Math.round(ang)}°</b> · frontal aus 9 m: 19°</span></div>
+    <div class="w3-grid${cols.length === 3 ? ' c3' : ''}" role="table" aria-label="Tore je ${side ? 'Ecke' : 'Torbereich'}">
+      <span></span>${cols.map(([l]) => `<span class="h">${l}</span>`).join('')}
+      ${['oben', 'Mitte', 'unten'].map((r, i) => `<span class="h r">${r}</span>${st.rows[i].map(a => `<span class="c">${cell(a)}</span>`).join('')}`).join('')}
+      <span class="h r">Quote</span>${st.tot.map(a => `<span class="c q">${pctTxt(a)}</span>`).join('')}
     </div>
-    <p class="fine">Tore / Würfe aufs Tor je Ecke, aus Sicht der Werferin · ${A.s}/${A.n} gehalten${A.m ? ` · ${A.m} vorbei` : ''}${noZ ? ` · ${noZ} ohne Torzone` : ''} · Grafik seitlich ziehen zum Drehen</p>
+    <p class="fine">Tore / Würfe aufs Tor je ${side ? 'Ecke' : 'Torbereich'}, aus Sicht der Werferin · ${A.s}/${A.n} gehalten${A.m ? ` · ${A.m} vorbei` : ''}${noZ ? ` · ${noZ} ohne Torzone` : ''} · Grafik seitlich ziehen zum Drehen</p>
   </div>`;
 }
 // drag sideways on an analysis figure to turn around the goal
@@ -656,8 +732,7 @@ async function makePicture(){
   const her = player ? sh.filter(s => s.n === S.pn) : sh;
   const sel = player && S.pz ? her.filter(s => s.z === S.pz) : her;
   const A = agg(sel);
-  const wingSide = WINGZ.filter(z => sel.some(s => s.z === z));
-  const side = wingSide.includes(S.w3.side) ? S.w3.side : wingSide[0];
+  const side = pick3d(sel);   // position shown in 3D (Außen or Rückraum)
   const W = 1600, H = 1000, SC = 2;
   const cv = document.createElement('canvas'); cv.width = W * SC; cv.height = H * SC;
   const x = cv.getContext('2d'); x.scale(SC, SC);
@@ -711,7 +786,7 @@ async function makePicture(){
     x.fillStyle = tk['--ink-2']; x.font = `700 14px ${tk['--f-ui']}`;
     const ang = Math.round(ws.reduce((a, s) => a + shotAngle(s.x / 10, s.y / 10), 0) / Math.max(1, ws.length));
     x.fillText(`${ZONES[side].name.toUpperCase()} IN 3D · Ø SICHTBARER TORWINKEL ${ang}°`, 922, 648);
-    const o3 = {w: 620, h: 278, view: 'schraeg', side, shots: ws};
+    const o3 = {w: 620, h: 278, view: 'schraeg', side: sideOf(side), shots: ws};
     const s3 = scene3d(o3);
     x.save(); rrect(x, 922, 662, 620, 278, 10); x.clip();
     x.drawImage(await svgImage(standaloneSVG(s3, 620, 278, tk)), 922, 662, 620, 278); x.restore();
@@ -807,7 +882,7 @@ function positionWorkbook(){
       l.filter(s => s.gs).length, l.filter(s => s.ev).length, l.filter(s => s.sh).length, l.filter(noZone).length];
   };
   const r1 = [head, sub, [], H(cols1)];
-  for (const z of ZORDER){ const l = sh.filter(s => s.z === z); if (l.length) r1.push(rowFor(ZONES[z].name, l, isWing(z) ? z : null)); }
+  for (const z of ZORDER){ const l = sh.filter(s => s.z === z); if (l.length) r1.push(rowFor(ZONES[z].name, l, sideOf(z))); }
   r1.push(rowFor('Gesamt', sh, null, true));
   r1.push([], ['Paradenquote = gehalten ÷ Würfe aufs Tor. Links / rechts aus Sicht des Feldes. Kurze Ecke = Pfosten auf der Seite der Werferin.']);
   // sheet 2: per shooter and position
@@ -853,10 +928,11 @@ function courtSVG(o){
     parts.push(`<path class="${cls}" d="${ZPOLY[z]}"${style}/>`);
   }
   parts.push(COURT_LINES, ZBOUND);
-  if (o.mode === 'cap' && isWing(o.selz) && o.sel && o.sel.x != null){
-    const ang = Math.round(shotAngle(o.sel.x / 10, o.sel.y / 10));
-    parts.push(`<polygon class="wedge" points="${f1(o.sel.x)},${f1(o.sel.y)} -15,0 15,0"/>`);
-    parts.push(`<g class="zl" transform="translate(${f1(o.sel.x * 0.6)},${f1(o.sel.y * 0.6 + 10)})"><text class="b">${ang}°</text></g>`);
+  const wp = o.mode !== 'cap' || !o.sel ? null : o.selz === '7M' ? [0, 70] : o.sel.x != null ? [o.sel.x, o.sel.y] : null;
+  if (wp){   // visible goal angle from the throwing point; the number sits just in front of the goal, clear of the zone labels
+    const ang = Math.round(shotAngle(wp[0] / 10, wp[1] / 10)), t = Math.min(0.6, 15 / Math.max(1, Math.hypot(wp[0], wp[1])));
+    parts.push(`<polygon class="wedge" points="${f1(wp[0])},${f1(wp[1])} -15,0 15,0"/>`);
+    parts.push(`<g class="zl" transform="translate(${f1(wp[0] * t)},${f1(wp[1] * t + 3)})"><text class="ang">${ang}°</text></g>`);
   }
   if (o.pz && ZPOLY[o.pz]) parts.push(`<path class="zone-pick" d="${ZPOLY[o.pz]}"/>`);
   parts.push(`<circle class="m7 ${o.selz === '7M' || o.pz === '7M' ? 'sel' : ''}" cx="0" cy="70" r="6"/>`);
@@ -949,7 +1025,8 @@ function panelHTML(g){
   }).join('');
   const outer = OZN.map((nm, i) => { const m = hist ? hist.filter(s => s.r === 'M' && s.oz === i).length : 0; return `<button class="oz${ozPos(i)}" data-act="miss" data-o="${i}" aria-label="Vorbei: ${nm} – speichert sofort"><span>${ozLabel(i)}</span>${m ? `<i class="oh">${m}</i>` : ''}</button>`; });
   const zone = selZone();
-  const wing3d = S.pref3d && isWing(zone) && S.sel.x != null && !S.sel.kr;
+  const g3 = !!S.pref3d;
+  const rel3 = zone === '7M' ? [0, 7] : zone ? [S.sel.x / 10, S.sel.y / 10] : null;
   const bits = [];
   if (S.sel.n != null) bits.push('#' + S.sel.n);
   if (S.sel.gz != null) bits.push(cellName(S.sel.gz));
@@ -964,9 +1041,9 @@ function panelHTML(g){
       <div class="phead"><span class="t">Werferin</span><span class="ph-acts">${S.sel.n != null ? `<button class="linkbtn" data-act="wurfbild" data-n="${S.sel.n}">Wurfbild #${S.sel.n} ›</button>` : '<span class="legend">Paraden / Würfe</span>'}<button class="linkbtn" data-act="addnum" aria-label="Rückennummer hinzufügen" aria-expanded="${S.addOpen}">+ Nr.</button></span></div>
       ${g.roster.length ? `<div class="nums">${nums}</div>` : '<p class="muted" style="margin:0">Noch keine Rückennummern: mit „+ Nr.“ hinzufügen.</p>'}${addForm}
     </div>
-    <div>
-      <div class="phead"><span class="t">Torzone${wing3d ? ' · 3D' : ''}</span><span class="ph-acts"><span class="legend">${wing3d ? `aus Sicht ${ZONES[zone].name} · ${Math.round(shotAngle(S.sel.x / 10, S.sel.y / 10))}°` : hist ? `bisher #${S.sel.n}: <b style="color:var(--goal)">Tore</b> · <b style="color:var(--save)">gehalten</b>` : `außen = vorbei (${A.m}), speichert sofort`}</span>${isWing(zone) && S.sel.x != null && !S.sel.kr ? `<button class="linkbtn" data-act="t3d" aria-pressed="${wing3d}">${wing3d ? 'Flach' : '3D'}</button>` : ''}</span></div>
-      ${wing3d ? figHTML('cap3d', {view: 'cap', side: zone, shots: [], rel: [S.sel.x / 10, S.sel.y / 10], selGz: S.sel.gz, hist: hist ? hist.filter(s => s.z === zone) : []}, 'cap') : goalBox(cells, outer)}
+    <div${g3 ? ' class="g3cap"' : ''}>
+      <div class="phead"><span class="t">Torzone</span><span class="ph-acts"><span class="legend">${g3 && rel3 ? `${ZONES[zone].s} · Torwinkel <b>${Math.round(shotAngle(rel3[0], rel3[1]))}°</b>` : hist ? `bisher #${S.sel.n}: <b style="color:var(--goal)">Tore</b> · <b style="color:var(--save)">gehalten</b>` : `außen = vorbei (${A.m}), speichert sofort`}</span><button class="linkbtn" data-act="t3d" aria-pressed="${g3}" aria-label="${g3 ? 'Tor flach anzeigen' : 'Tor in 3D anzeigen'}">${g3 ? 'Flach' : '3D'}</button></span></div>
+      ${g3 ? figHTML('cap3d', {view: 'cap', shots: [], rel: rel3, selGz: S.sel.gz, hist: hist ? (zone ? hist.filter(s => s.z === zone) : hist) : []}, 'cap') : goalBox(cells, outer)}
     </div>
     <div class="summary" aria-live="polite">${zone ? `<b>${ZONES[zone].name}</b>` : `<span class="empty">${S.sel.kr ? 'Kreis: Wurfposition aufs Feld tippen' : 'Wurfposition aufs Feld tippen'}</span>`}${bits.map(b => `<span class="sep">·</span><span>${esc(b)}</span>`).join('')}<span class="end">${any ? `<button class="x" data-act="clearsel" aria-label="Auswahl löschen">✕</button>` : ''}</span></div>
     <div class="outcomes">
@@ -1056,7 +1133,7 @@ function renderOverview(g, sh, filters, scope, nGames){
       </div>
       <div class="card"><h3>Wurfbild Tor · alle Werferinnen</h3><div class="goalwrap">${goalHeat(sh, inc.length ? 'o-inc' : '')}</div>
         <p class="fine">Große Zahl = Tore, ✓ = gehalten, außen = vorbei</p></div>
-      ${wingCard(sh, 'o-w3', 'Außenwürfe in 3D')}
+      ${card3d(sh, 'o-w3', 'Außen &amp; Rückraum in 3D')}
       <div class="card"><h3>Werferinnen</h3>${shooters}</div>
       <div class="card"><h3>Nach Abwurfposition</h3>${zoneTbl}</div>
       <div class="card"><h3>Torhüterinnen</h3>${keepersTbl}</div>
@@ -1117,10 +1194,10 @@ function renderPlayer(g, sh, filters, scope, nGames){
         </div></div>
         <div class="halves"><span>Vorbei <b>${A.m}</b></span><span>Gegenstoß <b>${agg(her.filter(s => s.gs)).all}</b></span><span>7m <b>${zs['7M'].s}/${zs['7M'].n}</b></span>${showDate ? `<span>aus ${nGames} Spielen</span>` : ''}</div>
       </div>
-      ${isWing(S.pz) ? wingCard(herZ, 'p-goal', `Wurfbild 3D · ${ctx}`, '<button class="btn sm" data-act="pz" data-z="">Alle Positionen</button>') : `<div class="card" id="p-goal"><div class="hrow"><h3>Wurfbild Tor · ${ctx}</h3>${S.pz ? `<button class="btn sm" data-act="pz" data-z="">Alle Positionen</button>` : ''}</div>
+      ${has3d(S.pz) ? card3d(herZ, 'p-goal', `Wurfbild 3D · ${ctx}`, '<button class="btn sm" data-act="pz" data-z="">Alle Positionen</button>') : `<div class="card" id="p-goal"><div class="hrow"><h3>Wurfbild Tor · ${ctx}</h3>${S.pz ? `<button class="btn sm" data-act="pz" data-z="">Alle Positionen</button>` : ''}</div>
         <div class="goalwrap">${goalHeat(herZ, 'p-list')}</div>
         <p class="fine">Große Zahl = Tore, ✓ = gehalten, außen = vorbei · ${Az.n} aufs Tor${Az.m ? ', ' + Az.m + ' vorbei' : ''}</p></div>
-      ${wingCard(her, 'p-w3', 'Außenwürfe in 3D')}`}
+      ${card3d(her, 'p-w3', 'Außen &amp; Rückraum in 3D')}`}
       <div class="card"><h3>Abwurfpositionen</h3>
         ${posRows ? `<div class="tbl"><table><thead><tr><th>Position</th><th>Aufs Tor</th><th>Tore</th><th>Quote</th><th>Vorbei</th><th>Häufigste Ecke</th></tr></thead><tbody>${posRows}</tbody></table></div>
         <p class="fine">Zeile antippen, um das Wurfbild nach Position zu filtern.</p>` : '<p class="muted">Keine Würfe in dieser Auswahl.</p>'}</div>
