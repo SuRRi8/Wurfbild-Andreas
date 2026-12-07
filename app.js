@@ -1,4 +1,4 @@
-/* Handball Scoring App 1.3.0 */
+/* Handball Scoring App 1.4.0 */
 (function(){
 'use strict';
 
@@ -8,7 +8,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp
 const clone = o => JSON.parse(JSON.stringify(o));
 const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const PCT = ' %';
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 // Inside claude.ai the viewer provides cloud storage; as a stand-alone web app everything stays on the device.
 const IN_CLAUDE = !!(window.claude && typeof window.claude.use === 'function');
 const LOCAL_STATE = IN_CLAUDE ? 'local' : 'device';
@@ -99,7 +99,7 @@ const LS = (() => { try { const k = '__hbsa'; localStorage.setItem(k, '1'); loca
 function lsGet(k, d){ try { const v = LS && LS.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
 function lsSet(k, v){ try { if (!LS) return false; LS.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
 
-const DEFAULT_SETTINGS = {keepers:[{id:'k1', name:'', nr:1}, {id:'k2', name:'', nr:12}], updated:0};
+const DEFAULT_SETTINGS = {keepers:[{id:'k1', name:'', nr:1}, {id:'k2', name:'', nr:12}], alerts:{on:true, gk:6, pl:3}, updated:0};
 const S = {
   settings: null, games: {}, currentId: null,
   view: 'capture', sel: {}, lastId: null, addOpen: false, edit: null, pzAvail: [], restoreMsg: '',
@@ -119,7 +119,7 @@ function normSettings(s){
   if (!s || !Array.isArray(s.keepers)) return null;
   const keepers = s.keepers.filter(k => k && k.id).map(k => ({id:String(k.id), name:String(k.name || '').slice(0, 24), nr: Number.isInteger(+k.nr) ? +k.nr : 0}));
   if (!keepers.length) return null;
-  return {keepers, updated: +s.updated || 0};
+  return {keepers, alerts: normAlerts(s.alerts), updated: +s.updated || 0};
 }
 function normGame(g){
   if (!g || typeof g !== 'object' || !g.id) return null;
@@ -133,7 +133,8 @@ function normGame(g){
   }) : [];
   return {
     v:3, id:String(g.id), opp:String(g.opp || 'Gegner').slice(0, 40), date:String(g.date || ''),
-    roster: Array.isArray(g.roster) ? [...new Set(g.roster.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 99))].sort((a,b)=>a-b) : [],
+    roster: [...new Set([...(Array.isArray(g.roster) ? g.roster : []), ...Object.keys(normPlayers(g.players))].map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 99))].sort((a,b)=>a-b),
+    players: normPlayers(g.players),
     half: g.half === 2 ? 2 : 1, keeperId: g.keeperId == null ? null : String(g.keeperId),
     shots, created: +g.created || 0, updated: +g.updated || 0, example: !!g.example
   };
@@ -237,7 +238,7 @@ function afterLoad(){
 /* ================= rendering ================= */
 const bar = $('#bar'), main = $('#main'), sheet = $('#sheet'), toastEl = $('#toast');
 
-function render(){ renderBar(); renderMain(); if (S.sheet) renderSheet(); }
+function render(){ renderBar(); renderMain(); if (S.sheet) renderSheet(); renderAlerts(); }
 
 function renderBar(){
   const g = cur();
@@ -253,7 +254,7 @@ function renderBar(){
       <span class="vs">vs.</span><b>${esc(g.opp)}</b>${g.example ? '<span class="pill">Beispiel</span>' : ''}<span class="chev" aria-hidden="true">▾</span>
     </button>
     <div class="seg" role="group" aria-label="Halbzeit">${[1,2].map(h => `<button class="${g.half === h ? 'on' : ''}" data-act="half" data-h="${h}" aria-pressed="${g.half === h}">${h}. HZ</button>`).join('')}</div>
-    <div class="seg" role="group" aria-label="Torhüterin im Tor">${ks.map(k => { const a = agg(g.shots.filter(s => s.k === k.id)); const on = g.keeperId === k.id; return `<button class="${on ? 'on' : ''}" data-act="keeper" data-k="${esc(k.id)}" aria-pressed="${on}"><span class="kn">${esc(kShort(k))}</span><small>${a.s}/${a.n}</small></button>`; }).join('')}</div>
+    <div class="seg" role="group" aria-label="Torhüterin im Tor">${ks.map(k => { const a = agg(g.shots.filter(s => s.k === k.id)); const on = g.keeperId === k.id; const st = S.settings.alerts.on ? streakK(g, k.id) : 0, hot = st >= S.settings.alerts.gk; return `<button class="${on ? 'on' : ''}${hot ? ' hot' : ''}" data-act="keeper" data-k="${esc(k.id)}" aria-pressed="${on}"${hot ? ` title="${st} Tore in Folge ohne Parade"` : ''}><span class="kn">${esc(kShort(k))}</span><small>${a.s}/${a.n}</small>${hot ? `<b class="bdg">${st}</b>` : ''}</button>`; }).join('')}</div>
     <div class="score" aria-label="Paraden ${A.s} von ${A.n} Würfen aufs Tor"><span class="lbl">Paraden</span><b>${A.s}</b><span class="of">/ ${A.n}</span><span class="pct">${pctTxt(A)}</span></div>
     <div class="seg" role="tablist" aria-label="Ansicht">
       <button class="${S.view === 'capture' ? 'on' : ''}" data-act="view" data-v="capture" role="tab" aria-selected="${S.view === 'capture'}">Erfassen</button>
@@ -740,7 +741,7 @@ async function makePicture(){
   x.fillStyle = tk['--bg']; x.fillRect(0, 0, W, H);
   // header
   x.fillStyle = tk['--ink']; x.font = `700 46px ${tk['--f-display']}`;
-  x.fillText(player ? `#${S.pn} · vs. ${g.opp}` : `Wurfbild · vs. ${g.opp}`, 48, 80);
+  x.fillText(player ? `${pFull(g, S.pn, Object.values(S.games).filter(o => normOpp(o.opp) === normOpp(g.opp)))} · vs. ${g.opp}` : `Wurfbild · vs. ${g.opp}`, 48, 80);
   x.fillStyle = tk['--ink-2']; x.font = `500 20px ${tk['--f-ui']}`;
   x.fillText(`${gamesDate(games)}${games.length > 1 ? ` · ${games.length} Spiele` : ''} · ${filterText()}${player && S.pz ? ' · von ' + ZONES[S.pz].name : ''}`, 48, 114);
   const kp = [['Aufs Tor', A.n], ['Paraden', A.s], ['Gegentore', A.g], ['Quote', pctTxt(A)]];
@@ -886,26 +887,26 @@ function positionWorkbook(){
   r1.push(rowFor('Gesamt', sh, null, true));
   r1.push([], ['Paradenquote = gehalten ÷ Würfe aufs Tor. Links / rechts aus Sicht des Feldes. Kurze Ecke = Pfosten auf der Seite der Werferin.']);
   // sheet 2: per shooter and position
-  const cols2 = ['Werferin', 'Position', 'Würfe', 'Aufs Tor', 'Tore', 'Gehalten', 'Vorbei', 'Paradenquote'];
+  const cols2 = ['Werferin', 'Name', 'Position', 'Würfe', 'Aufs Tor', 'Tore', 'Gehalten', 'Vorbei', 'Paradenquote'];
   const r2 = [[{v: 'Werferinnen je Position', s: 't'}], sub, [], H(cols2)];
   const nrs = [...new Set(sh.map(s => s.n))].sort((a, b) => (a == null) - (b == null) || a - b);
   for (const n of nrs) for (const z of ZORDER){
     const l = sh.filter(s => s.n === n && s.z === z); if (!l.length) continue;
-    const a = agg(l); r2.push([n == null ? 'ohne Nr.' : '#' + n, ZONES[z].name, a.all, a.n, a.g, a.s, a.m, q(a)]);
+    const a = agg(l); r2.push([n == null ? 'ohne Nr.' : '#' + n, pFullName(plOf(g, n, games)), ZONES[z].name, a.all, a.n, a.g, a.s, a.m, q(a)]);
   }
   // sheet 3: goals per zone and position
   const r3 = [[{v: 'Tore je Torzone und Position', s: 't'}], sub, [], H(['Position', ...Array.from({length: NCELL}, (_, i) => cellName(i))])];
   for (const z of ZORDER){ const l = sh.filter(s => s.z === z && s.r === 'G'); if (sh.some(s => s.z === z)) r3.push([ZONES[z].name, ...Array.from({length: NCELL}, (_, i) => l.filter(s => s.gz === i).length)]); }
   // sheet 4: every shot
-  const cols4 = ['Datum', 'Gegner', 'Halbzeit', 'Torhüterin', 'Werferin', 'Position', 'Gegenstoß', '1vs1', 'Schlag-Hüftwurf', 'Torzone', 'Ergebnis'];
+  const cols4 = ['Datum', 'Gegner', 'Halbzeit', 'Torhüterin', 'Werferin', 'Name', 'Position', 'Gegenstoß', '1vs1', 'Schlag-Hüftwurf', 'Torzone', 'Ergebnis'];
   const r4 = [[{v: 'Alle Würfe', s: 't'}], sub, [], H(cols4)];
-  for (const s of sh.slice().sort(byTime)) r4.push([deDate(s.gd), games.find(x => x.id === s.gid).opp, s.h + '. HZ', s.k == null ? '' : kLabel(s.k), s.n == null ? '' : s.n, ZONES[s.z].name,
+  for (const s of sh.slice().sort(byTime)) r4.push([deDate(s.gd), games.find(x => x.id === s.gid).opp, s.h + '. HZ', s.k == null ? '' : kLabel(s.k), s.n == null ? '' : s.n, pFullName(plOf(games.find(x => x.id === s.gid), s.n)), ZONES[s.z].name,
     s.gs ? 'ja' : '', s.ev ? 'ja' : '', s.sh ? 'ja' : '', s.gz != null ? cellName(s.gz) : s.oz != null ? OZN[s.oz] : '', RES[s.r]]);
   return {name: `wurfstatistik-${fileSlug(g.opp)}-${g.date || todayISO()}.xlsx`, blob: xlsxBlob([
     {name: 'Positionen', rows: r1, widths: [22, 8, 9, 7, 9, 8, 13, 10, 10, 10, 10, 10, 11, 15, 15, 11, 7, 15, 13], freeze: 4},
-    {name: 'Werferinnen je Position', rows: r2, widths: [11, 22, 8, 9, 7, 9, 8, 13], freeze: 4},
+    {name: 'Werferinnen je Position', rows: r2, widths: [11, 20, 22, 8, 9, 7, 9, 8, 13], freeze: 4},
     {name: 'Torzonen', rows: r3, widths: [22, ...Array(NCELL).fill(13)], freeze: 4},
-    {name: 'Alle Würfe', rows: r4, widths: [11, 20, 9, 16, 9, 20, 10, 7, 15, 22, 10], freeze: 4}])};
+    {name: 'Alle Würfe', rows: r4, widths: [11, 20, 9, 16, 9, 20, 20, 10, 7, 15, 22, 10], freeze: 4}])};
 }
 async function doExcel(){
   const {sh} = statsData();
@@ -1012,7 +1013,9 @@ function recentHTML(g){
 
 function panelHTML(g){
   const ps = {}; for (const [n, l] of groupBy(g.shots.filter(s => s.n != null), s => s.n)) ps[n] = agg(l);
-  const nums = g.roster.map(n => { const a = ps[n]; const on = S.sel.n === n; return `<button class="num${on ? ' on' : ''}" data-act="num" data-n="${n}" aria-pressed="${on}"><b>${n}</b><small>${a ? a.s + '/' + a.n : '–'}</small></button>`; }).join('')
+  const AL = S.settings.alerts;
+  const nums = g.roster.map(n => { const a = ps[n]; const on = S.sel.n === n; const st = AL.on ? streakN(g, n) : 0, nm = pFull(g, n);
+    return `<button class="num${on ? ' on' : ''}" data-act="num" data-n="${n}" aria-pressed="${on}" title="${esc(nm)}" aria-label="${esc(nm)}"><b>${n}</b><small>${a ? a.s + '/' + a.n : '–'}</small>${st >= AL.pl ? `<b class="bdg" title="${st} Tore ohne Parade">${st}</b>` : ''}</button>`; }).join('')
 ;
   const addForm = S.addOpen ? `<form class="addnum" data-form="addnum"><input id="addnum-in" name="nr" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="2" placeholder="Nr." autocomplete="off" aria-label="Neue Rückennummer"><button class="btn primary" type="submit">Hinzufügen</button><button class="btn ghost" type="button" data-act="addnum">Abbrechen</button></form>` : '';
   // with a shooter selected, each goal cell shows her earlier goals (red) and saves (green)
@@ -1028,7 +1031,7 @@ function panelHTML(g){
   const g3 = !!S.pref3d;
   const rel3 = zone === '7M' ? [0, 7] : zone ? [S.sel.x / 10, S.sel.y / 10] : null;
   const bits = [];
-  if (S.sel.n != null) bits.push('#' + S.sel.n);
+  if (S.sel.n != null) bits.push(pShort(g, S.sel.n));
   if (S.sel.gz != null) bits.push(cellName(S.sel.gz));
   if (S.sel.gs) bits.push('Gegenstoß');
   if (S.sel.ev) bits.push('1vs1');
@@ -1038,7 +1041,7 @@ function panelHTML(g){
   const dis = zone ? 'false' : 'true';
   return `
     <div>
-      <div class="phead"><span class="t">Werferin</span><span class="ph-acts">${S.sel.n != null ? `<button class="linkbtn" data-act="wurfbild" data-n="${S.sel.n}">Wurfbild #${S.sel.n} ›</button>` : '<span class="legend">Paraden / Würfe</span>'}<button class="linkbtn" data-act="addnum" aria-label="Rückennummer hinzufügen" aria-expanded="${S.addOpen}">+ Nr.</button></span></div>
+      <div class="phead"><span class="t">Werferin</span><span class="ph-acts">${S.sel.n != null ? `<button class="linkbtn" data-act="wurfbild" data-n="${S.sel.n}">Wurfbild ›</button>` : '<span class="legend">Paraden / Würfe</span>'}<button class="linkbtn" data-act="roster">Kader</button><button class="linkbtn" data-act="addnum" aria-label="Rückennummer hinzufügen" aria-expanded="${S.addOpen}">+ Nr.</button></span></div>
       ${g.roster.length ? `<div class="nums">${nums}</div>` : '<p class="muted" style="margin:0">Noch keine Rückennummern: mit „+ Nr.“ hinzufügen.</p>'}${addForm}
     </div>
     <div${g3 ? ' class="g3cap"' : ''}>
@@ -1082,7 +1085,7 @@ function shotRow(s, showDate, withNr){
   const tags = [];
   if (withNr && noNr(s)) tags.push('ohne Nr.');
   if (noZone(s)) tags.push(s.r === 'M' ? 'ohne Zone' : 'ohne Torzone');
-  return `<li><button class="srow" data-act="editshot" data-gid="${esc(s.gid)}" data-id="${esc(s.id)}"><span class="rd ${s.r}"></span><span class="z">${ZONES[s.z].s}</span>${withNr && s.n != null ? `<b>#${s.n}</b>` : ''}<span>${RES[s.r]}${s.gz != null ? ' · ' + cellName(s.gz) : ''}${s.oz != null ? ' · ' + OZN[s.oz] : ''}${s.gs ? ' · Gegenstoß' : ''}${s.ev ? ' · 1vs1' : ''}${s.sh ? ' · Schlag-Hüftwurf' : ''}</span>${tags.map(t => `<span class="tag">${t}</span>`).join('')}<span class="meta">${showDate ? deDate(s.gd, true) + ' · ' : ''}${s.h}. HZ · ${esc(s.k == null ? 'ohne TW' : kLabel(s.k))}</span><span class="ed">Bearbeiten ›</span></button></li>`;
+  return `<li><button class="srow" data-act="editshot" data-gid="${esc(s.gid)}" data-id="${esc(s.id)}"><span class="rd ${s.r}"></span><span class="z">${ZONES[s.z].s}</span>${withNr && s.n != null ? `<b>${esc(pShort(S.games[s.gid], s.n))}</b>` : ''}<span>${RES[s.r]}${s.gz != null ? ' · ' + cellName(s.gz) : ''}${s.oz != null ? ' · ' + OZN[s.oz] : ''}${s.gs ? ' · Gegenstoß' : ''}${s.ev ? ' · 1vs1' : ''}${s.sh ? ' · Schlag-Hüftwurf' : ''}</span>${tags.map(t => `<span class="tag">${t}</span>`).join('')}<span class="meta">${showDate ? deDate(s.gd, true) + ' · ' : ''}${s.h}. HZ · ${esc(s.k == null ? 'ohne TW' : kLabel(s.k))}</span><span class="ed">Bearbeiten ›</span></button></li>`;
 }
 const legendRow = tip => `<div class="legend-row"><span><i class="lg-s"></i>gehalten</span><span><i class="lg-g"></i>Tor</span><span><i class="lg-m"></i>vorbei</span><span><i class="lg-k"></i>Kreis</span><span>Paradenquote: <i class="sw good"></i>ab 40 % <i class="sw mid"></i>25–39 % <i class="sw bad"></i>unter 25 %</span>${tip ? `<span class="tip">${tip}</span>` : ''}</div>`;
 
@@ -1149,6 +1152,7 @@ function renderOverview(g, sh, filters, scope, nGames){
 }
 
 function renderPlayer(g, sh, filters, scope, nGames){
+  const pgs = [...new Set(sh.map(s => s.gid))].map(id => S.games[id]).filter(Boolean);
   const nums = [...groupBy(sh.filter(s => s.n != null), s => s.n)].map(([n, l]) => ({n, c:l.length})).sort((a, b) => a.n - b.n);
   if (S.pn != null && !nums.some(x => x.n === S.pn)){ nums.push({n:S.pn, c:0}); nums.sort((a, b) => a.n - b.n); }   // keep the chosen player, even without shots in this selection
   if (S.pn == null){
@@ -1156,7 +1160,7 @@ function renderPlayer(g, sh, filters, scope, nGames){
     S.pn = best ? best.n : null; S.pz = null;
   }
   const picker = nums.length
-    ? `<div class="ppick" role="group" aria-label="Spielerin wählen">${nums.map(x => `<button class="pchip${x.n === S.pn ? ' on' : ''}" data-act="pick" data-n="${x.n}" aria-pressed="${x.n === S.pn}"><b>${x.n}</b><small>${x.c} W.</small></button>`).join('')}</div>`
+    ? `<div class="ppick" role="group" aria-label="Spielerin wählen">${nums.map(x => { const ln = pLast(g, x.n, pgs); return `<button class="pchip${x.n === S.pn ? ' on' : ''}" data-act="pick" data-n="${x.n}" aria-pressed="${x.n === S.pn}" title="${esc(pFull(g, x.n, pgs))}"><b>${x.n}</b>${ln ? `<small class="pcn">${esc(ln)}</small>` : ''}<small>${x.c} W.</small></button>`; }).join('')}</div>`
     : '';
   if (S.pn == null){
     main.innerHTML = `<div class="stats">${filters}<section class="st-left">${picker}</section><section class="st-right" data-scroll="r"><div class="card"><h3>Pro Spielerin</h3><p class="muted">In dieser Auswahl gibt es noch keine Würfe mit Rückennummer. Wähle beim Erfassen die Nummer der Werferin aus, dann erscheint hier ihr Wurfbild.</p></div></section></div>`;
@@ -1185,7 +1189,7 @@ function renderPlayer(g, sh, filters, scope, nGames){
       ${legendRow('Zone antippen = Wurfbild nur von dort')}
     </section>
     <section class="st-right" data-scroll="r">
-      <div class="card"><div class="plh"><div class="pnr">#${S.pn}</div>
+      <div class="card"><div class="plh"><div class="pid"><div class="pnr">#${S.pn}</div>${plOf(g, S.pn, pgs) ? `<div class="pnm">${esc(pFullName(plOf(g, S.pn, pgs)))}</div>` : ''}</div>
         <div class="kpis">
           <div class="kpi"><b>${A.n}</b><span>Aufs Tor</span></div>
           <div class="kpi"><b>${A.g}</b><span>Tore</span></div>
@@ -1219,10 +1223,10 @@ function newGameCard(p){
 
 function renderSheet(){
   if (S.edit && !shotRef(S.edit.gid, S.edit.id)){ closeSheet(); return; }
-  const mode = S.pic ? 'pic' : S.edit ? 'edit:' + S.edit.id : 'games';
+  const mode = S.pic ? 'pic' : S.edit ? 'edit:' + S.edit.id : S.roster ? 'roster' : 'games';
   const prev = sheet.querySelector('.sheet-body'), st = prev && sheet.dataset.mode === mode ? prev.scrollTop : 0;
   sheet.dataset.mode = mode;
-  sheet.innerHTML = S.pic ? picHTML() : S.edit ? editorHTML() : gamesSheetHTML();
+  sheet.innerHTML = S.pic ? picHTML() : S.edit ? editorHTML() : S.roster ? rosterSheetHTML() : gamesSheetHTML();
   const nb = sheet.querySelector('.sheet-body'); if (nb) nb.scrollTop = st;
 }
 function shotRef(gid, id){ const g = S.games[gid]; if (!g) return null; const s = g.shots.find(x => x.id === id); return s ? {g, s} : null; }
@@ -1271,7 +1275,7 @@ function gamesSheetHTML(){
         <form class="form" data-form="editgame">
           <label>Gegner<input id="eg-opp" name="opp" maxlength="40" value="${esc(g.opp)}" autocomplete="off"></label>
           <label>Datum<input id="eg-date" name="date" type="date" value="${esc(g.date)}"></label>
-          <label class="wide">Rückennummern Gegner<input id="eg-roster" name="roster" inputmode="numeric" value="${g.roster.join(' ')}" autocomplete="off"></label>
+          <div class="wide kad-line"><span>Kader: ${g.roster.length} Spielerinnen${g.roster.length ? `, ${g.roster.filter(n => g.players[n]).length} mit Namen` : ''}</span><button class="btn" type="button" data-act="roster">Kader bearbeiten</button></div>
           <div class="act"><button class="btn" type="submit">Übernehmen</button></div>
         </form>
         <p class="fine">Gleicher Gegnername in mehreren Spielen: In der Auswertung lassen sich alle Spiele gegen diesen Gegner zusammen ansehen.</p></section>` : ''}
@@ -1285,6 +1289,7 @@ function gamesSheetHTML(){
         <button class="btn" data-act="kadd">+ Torhüterin</button>
         <p class="fine">Gilt für alle Spiele. Änderungen werden sofort gespeichert.</p>
       </section>
+      ${alertsCardHTML()}
       <section class="card"><h3>Datensicherung</h3>
         <p class="fine" style="margin:0 0 10px">${backupHint()}</p>
         <div class="ed-row"><button class="btn" data-act="backup">Sicherung speichern</button><button class="btn" data-act="restore">Sicherung laden</button></div>
@@ -1299,8 +1304,8 @@ function gamesSheetHTML(){
 let toastT = null;
 function toast(html){ toastEl.innerHTML = html; toastEl.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { toastEl.hidden = true; }, 1600); }
 function showHint(){ const h = $('#hint'); if (!h) return; h.hidden = false; h.classList.remove('shake'); void h.offsetWidth; h.classList.add('shake'); clearTimeout(showHint.t); showHint.t = setTimeout(() => { h.hidden = true; }, 1500); }
-function openSheet(){ S.sheet = true; S.edit = null; S.pic = null; S.confirmDel = null; S.restoreMsg = ''; sheet.dataset.mode = ''; renderSheet(); sheet.hidden = false; const b = sheet.querySelector('.sheet-head .btn'); if (b) b.focus(); }
-function closeSheet(){ S.sheet = false; S.edit = null; S.pic = null; S.confirmDel = null; sheet.dataset.mode = ''; sheet.hidden = true; sheet.innerHTML = ''; }
+function openSheet(){ S.sheet = true; S.edit = null; S.pic = null; S.roster = false; S.confirmDel = null; S.restoreMsg = ''; sheet.dataset.mode = ''; renderSheet(); sheet.hidden = false; const b = sheet.querySelector('.sheet-head .btn'); if (b) b.focus(); }
+function closeSheet(){ S.sheet = false; S.edit = null; S.pic = null; S.roster = false; S.confirmDel = null; sheet.dataset.mode = ''; sheet.hidden = true; sheet.innerHTML = ''; }
 function openEditor(gid, id){
   const r = shotRef(gid, id); if (!r) return;
   S.edit = {gid, id, d: clone(r.s), del: false}; S.sheet = true; sheet.dataset.mode = '';
@@ -1395,7 +1400,8 @@ function commit(r, oz){
   g.shots.push(s); saveGame(g);
   S.lastId = s.id; S.sel = {}; S.addOpen = false;
   render();
-  toast(`<span class="rd ${r}"></span>${RES[r]}${s.oz != null ? ' (' + OZN[s.oz] + ')' : ''} · ${ZONES[s.z].name}${s.n != null ? ' · #' + s.n : ''}${r !== 'M' && s.gz == null ? ' · ohne Torzone' : ''}`);
+  toast(`<span class="rd ${r}"></span>${RES[r]}${s.oz != null ? ' (' + OZN[s.oz] + ')' : ''} · ${ZONES[s.z].name}${s.n != null ? ' · ' + esc(pShort(g, s.n)) : ''}${r !== 'M' && s.gz == null ? ' · ohne Torzone' : ''}`);
+  checkAlerts(g, s);
 }
 
 function deleteGame(id){
@@ -1476,11 +1482,11 @@ async function readBackupFile(file){
 
 async function doExport(){
   const g = cur(); if (!g || !g.shots.length) return;
-  const rows = [['Datum','Gegner','Halbzeit','Torhüterin','Werferin','Abwurfposition','Situation','1vs1','Schlag-Hüftwurf','Torzone','Ergebnis','x (m)','y (m)','Uhrzeit']];
+  const rows = [['Datum','Gegner','Halbzeit','Torhüterin','Werferin','Name','Abwurfposition','Situation','1vs1','Schlag-Hüftwurf','Torzone','Ergebnis','x (m)','y (m)','Uhrzeit']];
   const m = v => (v / 10).toFixed(1).replace('.', ',');
   for (const s of g.shots){
     const t = new Date(s.t);
-    rows.push([deDate(g.date), g.opp, s.h + '. HZ', s.k == null ? '' : kLabel(s.k), s.n == null ? '' : s.n, ZONES[s.z].name,
+    rows.push([deDate(g.date), g.opp, s.h + '. HZ', s.k == null ? '' : kLabel(s.k), s.n == null ? '' : s.n, pFullName(plOf(g, s.n)), ZONES[s.z].name,
       s.z === '7M' ? '7-Meter' : s.gs ? 'Gegenstoß' : 'Positionsangriff', s.ev ? 'ja' : '', s.sh ? 'ja' : '', s.gz != null ? cellName(s.gz) : s.oz != null ? OZN[s.oz] : '', RES[s.r],
       m(s.x), m(s.y), s.t ? String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0') : '']);
   }
@@ -1510,7 +1516,11 @@ document.addEventListener('click', e => {
   if (!el || el.disabled) return;
   const g = cur(), a = el.dataset.act;
   keepAwake();
+  if (a.startsWith('alert') && alertAction(a, el)) return;
   switch (a){
+    case 'roster': S.sheet = true; S.edit = null; S.pic = null; S.roster = true; S.confirmDel = null; sheet.dataset.mode = ''; renderSheet(); sheet.hidden = false; { const i = $('#padd-nr'); if (i && !g.roster.length) i.focus(); } break;
+    case 'pdel': if (g){ const n = +el.dataset.n; if (!g.shots.some(s => s.n === n)){ g.roster = g.roster.filter(x => x !== n); delete g.players[n]; if (S.sel.n === n) S.sel.n = null; saveGame(g); renderSheet(); renderMain(); } } break;
+    case 'pcopy': if (g){ const src = S.games[el.dataset.id]; if (src){ let c = 0; for (const k in src.players){ if (!g.players[k]){ setPlayer(g, +k, src.players[k].ln, src.players[k].fn, true); c++; } } saveGame(g); renderSheet(); renderMain(); toast(`${c} Namen übernommen`); } } break;
     case 'sheet': openSheet(); break;
     case 'closesheet': closeSheet(); break;
     case 'half': if (g){ g.half = +el.dataset.h; saveGame(g); render(); } break;
@@ -1563,6 +1573,7 @@ document.addEventListener('submit', e => {
   const f = e.target.closest('form[data-form]'); if (!f) return;
   e.preventDefault();
   const t = f.dataset.form, g = cur();
+  if (rosterSubmit(t, f)) return;
   if (t === 'newgame'){
     const opp = f.elements.opp.value.trim(); if (!opp){ f.elements.opp.focus(); return; }
     const id = uid('g');
@@ -1578,7 +1589,7 @@ document.addEventListener('submit', e => {
   } else if (t === 'editgame' && g){
     g.opp = (f.elements.opp.value.trim() || g.opp).slice(0, 40);
     g.date = f.elements.date.value || g.date;
-    g.roster = parseNums(f.elements.roster.value);
+    if (f.elements.roster) g.roster = parseNums(f.elements.roster.value);
     if (S.sel.n != null && !g.roster.includes(S.sel.n)) S.sel.n = null;
     saveGame(g); render(); toast('Spiel aktualisiert');
   }
@@ -1588,6 +1599,7 @@ document.addEventListener('input', e => { if (e.target.closest && e.target.close
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.id === 'restore-file'){ if (el.files && el.files[0]) readBackupFile(el.files[0]); return; }
+  if (rosterChange(el) || alertsChange(el)) return;
   if (!el.dataset || !el.dataset.kf) return;
   const k = S.settings.keepers.find(x => x.id === el.dataset.id); if (!k) return;
   if (el.dataset.kf === 'nr'){ const v = parseInt(el.value, 10); if (Number.isInteger(v) && v >= 0 && v <= 99) k.nr = v; else el.value = k.nr; }
@@ -1605,6 +1617,179 @@ async function keepAwake(){
   try { if (!wakeLock && 'wakeLock' in navigator && document.visibilityState === 'visible'){ wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e){ wakeLock = null; }
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); else if (pending.size && db && merged) flush(); });
+
+/* ================= Kader der Gegnerinnen + Hinweise bei Torserien ================= */
+// g.players = {"8": {ln: "Meier", fn: "Anna"}}  (per game; numbers stay in g.roster)
+function normPlayers(o){
+  const r = {};
+  if (o && typeof o === 'object') for (const k in o){
+    const n = +k, p = o[k] || {}, ln = String(p.ln || '').trim().slice(0, 30), fn = String(p.fn || '').trim().slice(0, 30);
+    if (Number.isInteger(n) && n >= 0 && n <= 99 && (ln || fn)) r[n] = {ln, fn};
+  }
+  return r;
+}
+function normAlerts(a){
+  a = a || {};
+  const n = (v, d, lo, hi) => { v = parseInt(v, 10); return Number.isInteger(v) && v >= lo && v <= hi ? v : d; };
+  return {on: a.on !== false, gk: n(a.gk, 6, 2, 20), pl: n(a.pl, 3, 2, 10)};
+}
+// names: from the game itself, else from another game in the selection (same opponent)
+function plOf(g, n, games){
+  if (n == null) return null;
+  if (g && g.players && g.players[n]) return g.players[n];
+  for (const x of games || []) if (x.players && x.players[n]) return x.players[n];
+  return null;
+}
+const pLast = (g, n, games) => { const p = plOf(g, n, games); return p ? p.ln || p.fn : ''; };
+const pFullName = p => p ? [p.fn, p.ln].filter(Boolean).join(' ') : '';
+const pShort = (g, n, games) => n == null ? 'ohne Nr.' : `#${n}${pLast(g, n, games) ? ' ' + pLast(g, n, games) : ''}`;
+const pFull = (g, n, games) => n == null ? 'ohne Nr.' : `#${n}${plOf(g, n, games) ? ' ' + pFullName(plOf(g, n, games)) : ''}`;
+
+// one line of a pasted list: "8 Meier Anna", "8 Meier, Anna", "8<Tab>Meier<Tab>Anna" (last name first)
+function parsePlayerLine(line){
+  const m = String(line).trim().match(/^#?(\d{1,2})[\s.:)\-–]*(.*)$/); if (!m) return null;
+  const n = +m[1], rest = m[2].trim();
+  let ln = '', fn = '';
+  if (rest.includes('\t')){ const p = rest.split('\t').map(x => x.trim()).filter(Boolean); ln = p[0] || ''; fn = p.slice(1).join(' '); }
+  else if (rest.includes(',')){ const i = rest.indexOf(','); ln = rest.slice(0, i).trim(); fn = rest.slice(i + 1).trim(); }
+  else { const p = rest.split(/\s+/).filter(Boolean); ln = p[0] || ''; fn = p.slice(1).join(' '); }
+  return n <= 99 ? {n, ln: ln.slice(0, 30), fn: fn.slice(0, 30)} : null;
+}
+function setPlayer(g, n, ln, fn, keep){
+  if (!g.roster.includes(n)){ g.roster.push(n); g.roster.sort((a, b) => a - b); }
+  const old = g.players[n] || {ln: '', fn: ''};
+  const p = {ln: ln || (keep ? old.ln : ''), fn: fn || (keep ? old.fn : '')};
+  if (p.ln || p.fn) g.players[n] = p; else delete g.players[n];
+}
+function rosterSheetHTML(){
+  const g = cur(); if (!g) return '';
+  const cnt = {}; for (const s of g.shots) if (s.n != null) cnt[s.n] = (cnt[s.n] || 0) + 1;
+  const nums = [...new Set([...g.roster, ...Object.keys(cnt).map(Number)])].sort((a, b) => a - b);
+  const named = nums.filter(n => g.players[n]).length;
+  const key = s => String(s || '').toLowerCase().replace(/[^a-z0-9äöüß]/g, '');
+  const prev = sortedGames().filter(x => x.id !== g.id && key(x.opp) === key(g.opp) && Object.keys(x.players || {}).length);
+  const rows = nums.map(n => { const p = g.players[n] || {ln: '', fn: ''}, c = cnt[n] || 0; return `<tr>
+      <td class="kn">${n}</td>
+      <td><input id="pl-ln-${n}" data-pf="ln" data-n="${n}" value="${esc(p.ln)}" maxlength="30" autocomplete="off" placeholder="Nachname" aria-label="Nachname #${n}"></td>
+      <td><input id="pl-fn-${n}" data-pf="fn" data-n="${n}" value="${esc(p.fn)}" maxlength="30" autocomplete="off" placeholder="Vorname" aria-label="Vorname #${n}"></td>
+      <td class="kc">${c ? c + ' W.' : '–'}</td>
+      <td><button class="btn ghost" data-act="pdel" data-n="${n}" ${c ? 'disabled title="Hat schon Würfe in diesem Spiel"' : ''} aria-label="#${n} entfernen">Entfernen</button></td></tr>`; }).join('');
+  return `<div class="scrim" data-act="closesheet"></div>
+  <aside class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <div class="sheet-head"><div><h2 id="sheet-title">Kader ${esc(g.opp)}</h2><div class="sub">${nums.length} Spielerinnen${nums.length ? `, ${named} mit Namen` : ''} · wird mit dem Spiel gespeichert</div></div><button class="btn primary" data-act="closesheet">Fertig</button></div>
+    <div class="sheet-body">
+      <section class="card"><h3>Spielerinnen</h3>
+        ${nums.length ? `<table class="ktbl"><thead><tr><th>Nr.</th><th>Nachname</th><th>Vorname</th><th>Würfe</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="muted">Noch keine Spielerinnen. Unten einzeln eintragen oder eine Liste einfügen.</p>'}
+        <form class="kadd" data-form="padd">
+          <input id="padd-nr" name="nr" inputmode="numeric" pattern="[0-9]*" maxlength="2" placeholder="Nr." autocomplete="off" aria-label="Rückennummer">
+          <input id="padd-ln" name="ln" maxlength="30" placeholder="Nachname" autocomplete="off" aria-label="Nachname">
+          <input id="padd-fn" name="fn" maxlength="30" placeholder="Vorname" autocomplete="off" aria-label="Vorname">
+          <button class="btn primary" type="submit">Hinzufügen</button>
+        </form>
+        <p class="fine">Namen werden beim Verlassen des Feldes gespeichert. Eine Nummer mit Würfen lässt sich nicht entfernen.</p>
+      </section>
+      <section class="card"><h3>Liste einfügen</h3>
+        <form data-form="ppaste">
+          <textarea id="ppaste-txt" name="txt" rows="5" placeholder="8 Meier Anna&#10;11 Fischer, Laura&#10;23 Richter Lea" aria-label="Kaderliste"></textarea>
+          <div class="ed-row" style="margin-top:8px"><button class="btn" type="submit">Übernehmen</button></div>
+        </form>
+        <p class="fine">Eine Zeile pro Spielerin: Nummer, Nachname, Vorname – zum Beispiel aus dem Spielbericht kopiert. Bestehende Nummern bekommen die neuen Namen.</p>
+      </section>
+      ${prev.length ? `<section class="card"><h3>Aus früherem Spiel übernehmen</h3>${prev.slice(0, 3).map(x => `<div class="kprev"><span>vs. ${esc(x.opp)} · ${deDate(x.date, true)} · ${Object.keys(x.players).length} Namen</span><button class="btn" data-act="pcopy" data-id="${esc(x.id)}">Übernehmen</button></div>`).join('')}<p class="fine">Ergänzt fehlende Nummern und Namen, schon eingetragene Namen bleiben.</p></section>` : ''}
+    </div>
+  </aside>`;
+}
+function rosterChange(el){
+  if (el.dataset.pf == null) return false;
+  const g = cur(); if (!g) return true;
+  const n = +el.dataset.n, p = Object.assign({ln: '', fn: ''}, g.players[n]);
+  p[el.dataset.pf] = el.value.trim().slice(0, 30); el.value = p[el.dataset.pf];
+  if (p.ln || p.fn) g.players[n] = p; else delete g.players[n];
+  saveGame(g); renderMain(); renderBar();
+  return true;
+}
+function rosterSubmit(t, f){
+  const g = cur(); if (!g) return false;
+  if (t === 'padd'){
+    const n = parseInt(f.elements.nr.value, 10);
+    if (!Number.isInteger(n) || n < 0 || n > 99){ toast('Rückennummer 0–99 eintragen'); f.elements.nr.focus(); return true; }
+    setPlayer(g, n, f.elements.ln.value.trim().slice(0, 30), f.elements.fn.value.trim().slice(0, 30), true);
+    saveGame(g); renderSheet(); renderMain(); renderBar();
+    const i = $('#padd-nr'); if (i) i.focus();
+    toast(`${esc(pFull(g, n))} im Kader`);
+    return true;
+  }
+  if (t === 'ppaste'){
+    const list = String(f.elements.txt.value || '').split(/\r?\n/).map(parsePlayerLine).filter(Boolean);
+    if (!list.length){ toast('Keine Zeile mit Rückennummer erkannt'); return true; }
+    for (const p of list) setPlayer(g, p.n, p.ln, p.fn, true);
+    saveGame(g); renderSheet(); renderMain(); renderBar();
+    toast(`${list.length} ${list.length === 1 ? 'Spielerin' : 'Spielerinnen'} übernommen`);
+    return true;
+  }
+  return false;
+}
+
+/* ---------- Hinweise: Tore in Folge ohne Parade ---------- */
+// Counted since the last save; a shot wide ("vorbei") neither counts nor ends the run.
+S.alerts = [];
+function runOf(list){ let c = 0; for (let i = list.length - 1; i >= 0; i--){ const x = list[i]; if (x.r === 'S') break; if (x.r === 'G') c++; } return c; }
+const streakK = (g, k) => k == null ? 0 : runOf(g.shots.filter(x => x.k === k).sort((a, b) => a.t - b.t));
+const streakN = (g, n) => n == null ? 0 : runOf(g.shots.filter(x => x.n === n).sort((a, b) => a.t - b.t));
+function checkAlerts(g, s){
+  const A = S.settings.alerts; if (!A || !A.on || s.r !== 'G') return;
+  if (s.k != null && streakK(g, s.k) === A.gk){
+    const last = g.shots.filter(x => x.k === s.k && x.r === 'S').sort((a, b) => a.t - b.t).pop();
+    const other = S.settings.keepers.find(k => k.id !== s.k);
+    pushAlert({kind: 'gk', sid: s.id, gid: g.id, big: A.gk, title: `Tore in Folge gegen ${kLabel(s.k)}`,
+      text: last ? `Letzte Parade: ${last.h}. HZ, ${hhmm(last.t)}` : `Noch keine Parade in diesem Spiel`,
+      keeper: other && g.keeperId === s.k ? other.id : null});
+  }
+  if (s.n != null && streakN(g, s.n) === A.pl){
+    const goals = g.shots.filter(x => x.n === s.n && x.r === 'G').sort((a, b) => a.t - b.t).slice(-A.pl);
+    pushAlert({kind: 'pl', sid: s.id, gid: g.id, big: A.pl, n: s.n, title: `Tore von ${pFull(g, s.n)} ohne Parade`,
+      text: [...goals.reduce((m, x) => { const t = `${ZONES[x.z].s} ${x.gz != null ? cellName(x.gz) : 'ohne Torzone'}`; m.set(t, (m.get(t) || 0) + 1); return m; }, new Map())].map(([t, c]) => c > 1 ? `${t} ${c}×` : t).join(' · ')});
+  }
+}
+const hhmm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ' Uhr'; };
+function pushAlert(a){
+  a.id = uid('a'); S.alerts.push(a); S.alerts = S.alerts.slice(-2); renderAlerts();   // at most two at a time
+  setTimeout(() => dismissAlert(a.id), 30000);
+}
+function dismissAlert(id){ const n = S.alerts.length; S.alerts = S.alerts.filter(a => a.id !== id); if (S.alerts.length !== n) renderAlerts(); }
+function renderAlerts(){
+  const box = $('#alerts'); if (!box) return;
+  S.alerts = S.alerts.filter(a => { const g = S.games[a.gid]; return g && g.shots.some(x => x.id === a.sid && x.r === 'G'); });   // undone or changed: gone
+  box.innerHTML = S.alerts.map(a => `<div class="alert ${a.kind}" role="alert">
+      <b class="ai">${a.big}</b>
+      <div class="at"><h4>${esc(a.title)}</h4><p>${esc(a.text)}</p></div>
+      <div class="aa">${a.keeper ? `<button class="btn" data-act="alertkeeper" data-id="${a.id}" data-k="${esc(a.keeper)}">Wechsel zu ${esc(kLabel(a.keeper))}</button>` : ''}${a.kind === 'pl' ? `<button class="btn" data-act="alertplayer" data-id="${a.id}" data-n="${a.n}">Wurfbild</button>` : ''}<button class="btn ok" data-act="alertok" data-id="${a.id}">OK</button></div>
+    </div>`).join('');
+}
+function alertAction(a, el){
+  const g = cur();
+  if (a === 'alertok'){ dismissAlert(el.dataset.id); return true; }
+  if (a === 'alertkeeper'){ dismissAlert(el.dataset.id); if (g){ g.keeperId = el.dataset.k; saveGame(g); render(); toast(`Jetzt im Tor: ${esc(kLabel(el.dataset.k))}`); } return true; }
+  if (a === 'alertplayer'){ dismissAlert(el.dataset.id); openPlayer(+el.dataset.n); return true; }
+  return false;
+}
+function alertsCardHTML(){
+  const A = S.settings.alerts;
+  return `<section class="card"><h3>Hinweise im Spiel</h3>
+    <label class="tgl"><input type="checkbox" data-af="on"${A.on ? ' checked' : ''}> Hinweise bei Torserien anzeigen</label>
+    <div class="arow"><span>Torhüterin: beim</span><input id="af-gk" data-af="gk" type="number" inputmode="numeric" min="2" max="20" value="${A.gk}" aria-label="Tore in Folge gegen eine Torhüterin"><span>. Tor in Folge ohne Parade</span></div>
+    <div class="arow"><span>Werferin: beim</span><input id="af-pl" data-af="pl" type="number" inputmode="numeric" min="2" max="10" value="${A.pl}" aria-label="Tore einer Werferin"><span>. Tor ohne Parade</span></div>
+    <p class="fine">Gezählt wird seit der letzten Parade, Würfe vorbei unterbrechen die Serie nicht. Solange die Serie läuft, zeigt ein roter Punkt an der Torhüterin oder der Nummer die Zahl der Tore.</p>
+  </section>`;
+}
+function alertsChange(el){
+  if (el.dataset.af == null) return false;
+  const A = S.settings.alerts;
+  if (el.dataset.af === 'on') A.on = el.checked;
+  else { const lim = el.dataset.af === 'gk' ? [2, 20] : [2, 10], v = parseInt(el.value, 10); if (Number.isInteger(v) && v >= lim[0] && v <= lim[1]) A[el.dataset.af] = v; el.value = A[el.dataset.af]; }
+  saveSettings(); renderBar(); renderMain();
+  return true;
+}
 
 /* ================= boot ================= */
 S.settings = normSettings(lsGet(K.settings, null)) || clone(DEFAULT_SETTINGS);
