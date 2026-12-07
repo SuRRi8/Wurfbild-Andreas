@@ -4,6 +4,14 @@ Torwart-Statistik fürs iPad. Pro Wurf erfasst du die Abwurfposition auf dem Fel
 
 Die App ist eine reine Web-App ohne Server. Sie läuft auf GitHub Pages, lässt sich auf dem iPad zum Home-Bildschirm hinzufügen und funktioniert danach auch offline.
 
+## Neu in Version 1.4
+
+- **Kader der Gegnerinnen:** Zu jeder Rückennummer lassen sich Nachname und Vorname eintragen. Den Kader öffnest du beim Erfassen über „Kader“ (neben „+ Nr.“) oder unter Spiele & Team → Aktuelles Spiel → „Kader bearbeiten“. Spielerinnen kannst du einzeln eintragen oder als Liste einfügen, eine Zeile pro Spielerin: „8 Meier Anna“, „8 Meier, Anna“ oder aus Excel kopiert. Bei einem Rückspiel übernimmst du den Kader aus dem früheren Spiel. Die Namen erscheinen beim Erfassen, unter „Pro Spielerin“, im Bild-Export und als Spalte „Name“ im Excel- und CSV-Export.
+- **Hinweis bei Torserien gegen eine Torhüterin:** Beim 6. Tor in Folge ohne Parade erscheint ein roter Hinweis mit dem Zeitpunkt ihrer letzten Parade. Ein Knopf wechselt direkt zur anderen Torhüterin.
+- **Hinweis bei Torserien einer Werferin:** Beim 3. Tor derselben Spielerin ohne Parade erscheint ein oranger Hinweis, der zeigt, woher ihre Tore kamen. Ein Knopf führt zu ihrem Wurfbild.
+- **So wird gezählt:** seit der letzten Parade, über das ganze Spiel. Ein Wurf vorbei beendet die Serie nicht. Die Hinweise liegen über der Kopfleiste, das Spielfeld bleibt frei. Sie verschwinden nach 30 Sekunden oder mit „OK“. Solange eine Serie läuft, zeigt ein roter Punkt mit der Torzahl an der Torhüterin oder an der Rückennummer, wie viele Tore es sind. Wird das Tor zurückgenommen, verschwindet auch der Hinweis.
+- **Einstellungen:** Unter Spiele & Team → „Hinweise im Spiel“ kannst du beide Grenzen ändern oder die Hinweise ganz ausschalten.
+
 ## Neu in Version 1.3
 
 - **3D-Tor beim Erfassen für alle Positionen:** Das Tor steht zuerst frontal da und dreht sich nach dem Antippen der Wurfposition in Richtung der Werferin, auch bei Kreis und 7-Meter. Aus der Mitte entspricht die Drehung dem echten Winkel. Zu den Außen hin dreht es weniger stark, damit alle Zonen gut antippbar bleiben. Das Tor nutzt den freien Platz rechts und ist größer als vorher. Die Zonen neben dem Tor sind mit „drüber“ und „vorbei“ beschriftet. „Flach“ schaltet auf das normale Raster um.

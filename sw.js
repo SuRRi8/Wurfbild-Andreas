@@ -1,12 +1,12 @@
-/* Handball Scoring App 1.3.0: offline support. Raise VERSION with every update. */
-const VERSION = '1.3.0';
+/* Handball Scoring App 1.4.0: offline support. Raise VERSION with every update. */
+const VERSION = '1.4.0';
 const CACHE = 'hb-scoring-' + VERSION;
 const ASSETS = [
   "./",
   "./index.html",
-  "./app.css?v=1.3.0",
-  "./app.js?v=1.3.0",
-  "./fonts/fonts.css?v=1.3.0",
+  "./app.css?v=1.4.0",
+  "./app.js?v=1.4.0",
+  "./fonts/fonts.css?v=1.4.0",
   "./manifest.webmanifest",
   "./icons/icon.svg",
   "./icons/apple-touch-icon.png",
