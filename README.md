@@ -6,6 +6,7 @@ Die App ist eine reine Web-App ohne Server. Sie läuft auf GitHub Pages, lässt 
 
 ## Neu in Version 1.5
 
+- **1.5.1:** „Sicherung laden“ funktioniert wieder, wenn die Sicherung andere Torhüterinnen enthält als die App. Vorher blieb die Anzeige danach bis zum Neustart hängen.
 - **Nachbereitung (am Laptop):** Neuer Bereich neben Erfassen und Auswertung. Du wählst den Ordner mit den Clips eines Spiels, und die App ordnet sie automatisch den Würfen zu. „Meier_3.mp4“ ist der 3. Wurf von Meier, die Namen kommen aus dem Kader. Du kannst nach Werferin, Torhüterin, Position und Ergebnis filtern. Die Clips spielst du in ¼×, ½× oder 1× ab, auf Wunsch in Schleife oder automatisch weiter zum nächsten Wurf. Mit Tasten: ↑ ↓ wechselt den Wurf, die Leertaste startet und pausiert, Komma und Punkt gehen ein Einzelbild weiter oder zurück. Die Videos bleiben auf dem Rechner, nichts wird hochgeladen.
 - **Clip-Ordner merken:** In Chrome und Edge merkt sich die App den Ordner für jedes Spiel. Nach einem Neustart öffnet er sich von selbst oder mit einem Klick auf „Ordner öffnen“. Safari und Firefox können das nicht, dort wählst du den Ordner nach einem Neustart neu.
 - **Zuordnung korrigieren:** Stimmt ein Clip nicht, wählst du über dem Video bei „Clip“ die richtige Datei oder „Kein Clip – beim Zählen überspringen“. Dann rücken die späteren Clips dieser Spielerin einen Wurf weiter. Ein überzähliger Clip lässt sich unter „Zuordnung prüfen“ ignorieren. Alle Korrekturen werden mit dem Spiel gespeichert und abgeglichen, und dort kannst du sie auch wieder zurücknehmen.
