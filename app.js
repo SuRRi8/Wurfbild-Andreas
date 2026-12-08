@@ -1,4 +1,4 @@
-/* Handball Scoring App 1.4.0 */
+/* Handball Scoring App 1.4.1 */
 (function(){
 'use strict';
 
@@ -8,7 +8,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp
 const clone = o => JSON.parse(JSON.stringify(o));
 const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const PCT = ' %';
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 // Inside claude.ai the viewer provides cloud storage; as a stand-alone web app everything stays on the device.
 const IN_CLAUDE = !!(window.claude && typeof window.claude.use === 'function');
 const LOCAL_STATE = IN_CLAUDE ? 'local' : 'device';
@@ -1275,7 +1275,7 @@ function gamesSheetHTML(){
         <form class="form" data-form="editgame">
           <label>Gegner<input id="eg-opp" name="opp" maxlength="40" value="${esc(g.opp)}" autocomplete="off"></label>
           <label>Datum<input id="eg-date" name="date" type="date" value="${esc(g.date)}"></label>
-          <div class="wide kad-line"><span>Kader: ${g.roster.length} Spielerinnen${g.roster.length ? `, ${g.roster.filter(n => g.players[n]).length} mit Namen` : ''}</span><button class="btn" type="button" data-act="roster">Kader bearbeiten</button></div>
+          <div class="wide kad-line"><span>Kader: ${g.roster.length} Spielerinnen${g.roster.length ? `, ${g.roster.filter(n => (g.players || {})[n]).length} mit Namen` : ''}</span><button class="btn" type="button" data-act="roster">Kader bearbeiten</button></div>
           <div class="act"><button class="btn" type="submit">Übernehmen</button></div>
         </form>
         <p class="fine">Gleicher Gegnername in mehreren Spielen: In der Auswertung lassen sich alle Spiele gegen diesen Gegner zusammen ansehen.</p></section>` : ''}
@@ -1519,8 +1519,8 @@ document.addEventListener('click', e => {
   if (a.startsWith('alert') && alertAction(a, el)) return;
   switch (a){
     case 'roster': S.sheet = true; S.edit = null; S.pic = null; S.roster = true; S.confirmDel = null; sheet.dataset.mode = ''; renderSheet(); sheet.hidden = false; { const i = $('#padd-nr'); if (i && !g.roster.length) i.focus(); } break;
-    case 'pdel': if (g){ const n = +el.dataset.n; if (!g.shots.some(s => s.n === n)){ g.roster = g.roster.filter(x => x !== n); delete g.players[n]; if (S.sel.n === n) S.sel.n = null; saveGame(g); renderSheet(); renderMain(); } } break;
-    case 'pcopy': if (g){ const src = S.games[el.dataset.id]; if (src){ let c = 0; for (const k in src.players){ if (!g.players[k]){ setPlayer(g, +k, src.players[k].ln, src.players[k].fn, true); c++; } } saveGame(g); renderSheet(); renderMain(); toast(`${c} Namen übernommen`); } } break;
+    case 'pdel': if (g){ const n = +el.dataset.n; if (!g.shots.some(s => s.n === n)){ g.roster = g.roster.filter(x => x !== n); if (g.players) delete g.players[n]; if (S.sel.n === n) S.sel.n = null; saveGame(g); renderSheet(); renderMain(); } } break;
+    case 'pcopy': if (g){ const src = S.games[el.dataset.id]; if (src){ let c = 0; for (const k in src.players){ if (!(g.players || {})[k]){ setPlayer(g, +k, src.players[k].ln, src.players[k].fn, true); c++; } } saveGame(g); renderSheet(); renderMain(); toast(`${c} Namen übernommen`); } } break;
     case 'sheet': openSheet(); break;
     case 'closesheet': closeSheet(); break;
     case 'half': if (g){ g.half = +el.dataset.h; saveGame(g); render(); } break;
@@ -1578,7 +1578,7 @@ document.addEventListener('submit', e => {
     const opp = f.elements.opp.value.trim(); if (!opp){ f.elements.opp.focus(); return; }
     const id = uid('g');
     const ng = {v:3, id, opp:opp.slice(0, 40), date:f.elements.date.value || todayISO(), roster:parseNums(f.elements.roster.value), half:1,
-      keeperId:S.settings.keepers[0] ? S.settings.keepers[0].id : null, shots:[], created:Date.now(), updated:Date.now(), example:false};
+      keeperId:S.settings.keepers[0] ? S.settings.keepers[0].id : null, shots:[], created:Date.now(), updated:Date.now(), example:false, players:{}};
     S.games[id] = ng; S.currentId = id; S.sel = {}; S.undo = []; S.lastId = null; S.view = 'capture'; S.f = {h:'all', k:'all'}; S.scope = 'game'; S.pn = null; S.pz = null;
     saveGame(ng); closeSheet(); render();
     toast(`Spiel gegen ${esc(ng.opp)} angelegt`);
@@ -1656,6 +1656,7 @@ function parsePlayerLine(line){
   return n <= 99 ? {n, ln: ln.slice(0, 30), fn: fn.slice(0, 30)} : null;
 }
 function setPlayer(g, n, ln, fn, keep){
+  if (!g.players) g.players = {};
   if (!g.roster.includes(n)){ g.roster.push(n); g.roster.sort((a, b) => a - b); }
   const old = g.players[n] || {ln: '', fn: ''};
   const p = {ln: ln || (keep ? old.ln : ''), fn: fn || (keep ? old.fn : '')};
@@ -1663,6 +1664,7 @@ function setPlayer(g, n, ln, fn, keep){
 }
 function rosterSheetHTML(){
   const g = cur(); if (!g) return '';
+  if (!g.players) g.players = {};
   const cnt = {}; for (const s of g.shots) if (s.n != null) cnt[s.n] = (cnt[s.n] || 0) + 1;
   const nums = [...new Set([...g.roster, ...Object.keys(cnt).map(Number)])].sort((a, b) => a - b);
   const named = nums.filter(n => g.players[n]).length;
@@ -1702,6 +1704,7 @@ function rosterSheetHTML(){
 function rosterChange(el){
   if (el.dataset.pf == null) return false;
   const g = cur(); if (!g) return true;
+  if (!g.players) g.players = {};
   const n = +el.dataset.n, p = Object.assign({ln: '', fn: ''}, g.players[n]);
   p[el.dataset.pf] = el.value.trim().slice(0, 30); el.value = p[el.dataset.pf];
   if (p.ln || p.fn) g.players[n] = p; else delete g.players[n];
