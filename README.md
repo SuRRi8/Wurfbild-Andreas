@@ -6,6 +6,8 @@ Die App ist eine reine Web-App ohne Server. Sie läuft auf GitHub Pages, lässt 
 
 ## Neu in Version 1.4
 
+- **1.4.1:** Korrektur: Bei einem neu angelegten Spiel ließen sich bis zum nächsten App-Start weder der Kader füllen noch „Spiele & Team“ öffnen.
+
 - **Kader der Gegnerinnen:** Zu jeder Rückennummer lassen sich Nachname und Vorname eintragen. Den Kader öffnest du beim Erfassen über „Kader“ (neben „+ Nr.“) oder unter Spiele & Team → Aktuelles Spiel → „Kader bearbeiten“. Spielerinnen kannst du einzeln eintragen oder als Liste einfügen, eine Zeile pro Spielerin: „8 Meier Anna“, „8 Meier, Anna“ oder aus Excel kopiert. Bei einem Rückspiel übernimmst du den Kader aus dem früheren Spiel. Die Namen erscheinen beim Erfassen, unter „Pro Spielerin“, im Bild-Export und als Spalte „Name“ im Excel- und CSV-Export.
 - **Hinweis bei Torserien gegen eine Torhüterin:** Beim 6. Tor in Folge ohne Parade erscheint ein roter Hinweis mit dem Zeitpunkt ihrer letzten Parade. Ein Knopf wechselt direkt zur anderen Torhüterin.
 - **Hinweis bei Torserien einer Werferin:** Beim 3. Tor derselben Spielerin ohne Parade erscheint ein oranger Hinweis, der zeigt, woher ihre Tore kamen. Ein Knopf führt zu ihrem Wurfbild.
