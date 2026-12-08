@@ -1,4 +1,4 @@
-/* Handball Scoring App 1.4.1 */
+/* Handball Scoring App 1.5.0 */
 (function(){
 'use strict';
 
@@ -8,7 +8,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp
 const clone = o => JSON.parse(JSON.stringify(o));
 const uid = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const PCT = ' %';
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.5.0';
 // Inside claude.ai the viewer provides cloud storage; as a stand-alone web app everything stays on the device.
 const IN_CLAUDE = !!(window.claude && typeof window.claude.use === 'function');
 const LOCAL_STATE = IN_CLAUDE ? 'local' : 'device';
@@ -129,12 +129,15 @@ function normGame(g){
     const z = s.z === '7M' || s.z === 'KM' ? s.z : zoneOf(x, y);
     const gz = v2 && Number.isInteger(s.gz) && s.gz >= 0 && s.gz < NCELL && s.r !== 'M' ? s.gz : null;
     return {id:String(s.id), t:+s.t || 0, h: s.h === 2 ? 2 : 1, k: s.k == null ? null : String(s.k), x, y, z,
-      n: Number.isInteger(s.n) ? s.n : null, gz, oz: s.r === 'M' && Number.isInteger(s.oz) && s.oz >= 0 && s.oz < OZN.length ? s.oz : null, r: s.r, gs: !!s.gs, ev: !!s.ev, sh: !!s.sh};
+      n: Number.isInteger(s.n) ? s.n : null, gz, oz: s.r === 'M' && Number.isInteger(s.oz) && s.oz >= 0 && s.oz < OZN.length ? s.oz : null, r: s.r, gs: !!s.gs, ev: !!s.ev, sh: !!s.sh,
+      ...(typeof s.clip === 'string' && s.clip ? {clip: s.clip.slice(0, 200)} : {})};
   }) : [];
   return {
     v:3, id:String(g.id), opp:String(g.opp || 'Gegner').slice(0, 40), date:String(g.date || ''),
     roster: [...new Set([...(Array.isArray(g.roster) ? g.roster : []), ...Object.keys(normPlayers(g.players))].map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 99))].sort((a,b)=>a-b),
     players: normPlayers(g.players),
+    xs: Array.isArray(g.xs) ? g.xs.filter(x => typeof x === 'string').slice(-500) : [],
+    cx: Array.isArray(g.cx) ? [...new Set(g.cx.filter(x => typeof x === 'string' && x).map(x => x.slice(0, 200)))].slice(-300) : [],
     half: g.half === 2 ? 2 : 1, keeperId: g.keeperId == null ? null : String(g.keeperId),
     shots, created: +g.created || 0, updated: +g.updated || 0, example: !!g.example
   };
@@ -164,7 +167,7 @@ function saveSettings(){ S.settings.updated = Date.now(); lsSet(K.settings, S.se
 function setSync(st){ S.sync = st; const d = document.getElementById('sdot'); if (d){ d.className = 'sdot ' + st; d.title = SYNC_TEXT[st]; } const t = document.getElementById('synctext'); if (t) t.textContent = SYNC_TEXT[st]; const d2 = document.getElementById('sdot2'); if (d2) d2.className = 'sdot ' + st; }
 function queueRemote(path, getBody){
   pending.set(path, getBody);
-  if (!db){ if (S.remoteDone) setSync(LS ? LOCAL_STATE : 'none'); return; }
+  if (!db){ if (ghOn()){ ghState(navigator.onLine ? 'gh-wait' : 'gh-off'); ghSoon(); } else if (S.remoteDone) setSync(LS ? LOCAL_STATE : 'none'); return; }
   setSync('saving'); scheduleFlush(700);
 }
 function scheduleFlush(ms){ clearTimeout(flushTimer); flushTimer = setTimeout(flush, ms); }
@@ -209,7 +212,7 @@ async function mergeRemote(){
 async function initRemote(){
   let ns = null;
   try { ns = (window.claude && typeof window.claude.use === 'function') ? await window.claude.use('db') : null; } catch (e){ ns = null; }
-  if (!ns){ S.remoteDone = true; setSync(LS ? LOCAL_STATE : 'none'); afterLoad(); return; }
+  if (!ns){ S.remoteDone = true; setSync(ghOn() ? (navigator.onLine ? 'gh-wait' : 'gh-off') : LS ? LOCAL_STATE : 'none'); afterLoad(); ghSoon(600); return; }
   db = ns;
   let attempt = 0;
   const tryMerge = async () => {
@@ -259,6 +262,7 @@ function renderBar(){
     <div class="seg" role="tablist" aria-label="Ansicht">
       <button class="${S.view === 'capture' ? 'on' : ''}" data-act="view" data-v="capture" role="tab" aria-selected="${S.view === 'capture'}">Erfassen</button>
       <button class="${S.view === 'stats' ? 'on' : ''}" data-act="view" data-v="stats" role="tab" aria-selected="${S.view === 'stats'}">Auswertung</button>
+      <button class="${S.view === 'review' ? 'on' : ''}" data-act="view" data-v="review" role="tab" aria-selected="${S.view === 'review'}">Nachbereitung</button>
     </div>`;
 }
 
@@ -269,7 +273,7 @@ function renderMain(){
   const keep = key === viewKey ? [...main.querySelectorAll('[data-scroll]')].map(n => [n.dataset.scroll, n.scrollTop]) : [];
   viewKey = key;
   if (!g) renderEmpty();
-  else if (S.view === 'stats'){ renderStats(g); revealPick(); } else renderCapture(g);
+  else if (S.view === 'stats'){ renderStats(g); revealPick(); } else if (S.view === 'review') renderReview(g); else renderCapture(g);
   drawFigs(main);
   for (const [k, t] of keep){ const n = main.querySelector(`[data-scroll="${k}"]`); if (n) n.scrollTop = t; }
 }
@@ -642,7 +646,7 @@ function undoStep(){
     }
     const gg = S.games[u.gid], i = gg ? gg.shots.findIndex(x => x.id === u.id) : -1;
     if (i < 0) continue;                       // shot was deleted or the game changed meanwhile
-    gg.shots.splice(i, 1); if (S.lastId === u.id) S.lastId = null;
+    gg.shots.splice(i, 1); (gg.xs = gg.xs || []).push(u.id); if (S.lastId === u.id) S.lastId = null;
     saveGame(gg); S.sel = u.sel; render();
     toast('Wurf wieder offen: ändern oder neu speichern'); return;
   }
@@ -920,7 +924,7 @@ async function doExcel(){
 
 function courtSVG(o){
   const heat = o.mode === 'heat' || o.mode === 'player';
-  const parts = [`<svg id="${o.id}" class="court${heat ? ' heat' : ''}" viewBox="-106 -18 212 162" preserveAspectRatio="xMidYMid meet" aria-label="${o.mode === 'cap' ? 'Spielfeld: Wurfposition antippen' : o.mode === 'edit' ? 'Abwurfposition: antippen zum Ändern' : o.mode === 'player' ? 'Abwurfpositionen: Zone antippen zum Filtern' : 'Spielfeld mit Würfen'}">`, COURT_BASE];
+  const parts = [`<svg id="${o.id}" class="court${heat ? ' heat' : ''}" viewBox="-106 -18 212 162" preserveAspectRatio="xMidYMid meet" aria-label="${o.mode === 'cap' ? 'Spielfeld: Wurfposition antippen' : o.mode === 'edit' ? 'Abwurfposition: antippen zum Ändern' : o.mode === 'player' ? 'Abwurfpositionen: Zone antippen zum Filtern' : o.mode === 'review' ? 'Abwurfposition des Wurfs' : 'Spielfeld mit Würfen'}">`, COURT_BASE];
   const maxN = Math.max(1, ...AREAS.map(z => o.zs[z].n));
   for (const z of AREAS){
     let cls = 'zone', style = '';
@@ -929,37 +933,39 @@ function courtSVG(o){
     parts.push(`<path class="${cls}" d="${ZPOLY[z]}"${style}/>`);
   }
   parts.push(COURT_LINES, ZBOUND);
-  const wp = o.mode !== 'cap' || !o.sel ? null : o.selz === '7M' ? [0, 70] : o.sel.x != null ? [o.sel.x, o.sel.y] : null;
+  const wp = o.mode === 'review' && o.cur ? (o.cur.z === '7M' ? [0, 70] : [o.cur.x, o.cur.y]) : o.mode !== 'cap' || !o.sel ? null : o.selz === '7M' ? [0, 70] : o.sel.x != null ? [o.sel.x, o.sel.y] : null;
   if (wp){   // visible goal angle from the throwing point; the number sits just in front of the goal, clear of the zone labels
     const ang = Math.round(shotAngle(wp[0] / 10, wp[1] / 10)), t = Math.min(0.6, 15 / Math.max(1, Math.hypot(wp[0], wp[1])));
     parts.push(`<polygon class="wedge" points="${f1(wp[0])},${f1(wp[1])} -15,0 15,0"/>`);
     parts.push(`<g class="zl" transform="translate(${f1(wp[0] * t)},${f1(wp[1] * t + 3)})"><text class="ang">${ang}°</text></g>`);
   }
   if (o.pz && ZPOLY[o.pz]) parts.push(`<path class="zone-pick" d="${ZPOLY[o.pz]}"/>`);
-  parts.push(`<circle class="m7 ${o.selz === '7M' || o.pz === '7M' ? 'sel' : ''}" cx="0" cy="70" r="6"/>`);
+  parts.push(`<circle class="m7 ${o.selz === '7M' || o.pz === '7M' || (o.cur && o.cur.z === '7M') ? 'sel' : ''}" cx="0" cy="70" r="6"/>`);
   for (const s of o.shots){
     if (s.z === '7M') continue;
     let dim = '';
     if (o.mode === 'cap'){ if (o.focusN != null) dim = s.n === o.focusN ? '' : ' dim2'; else if (s.h !== o.half) dim = ' dim'; }
     if (o.mode === 'player' && o.pz && s.z !== o.pz) dim = ' dim';
+    if (o.mode === 'review') dim = o.cur && s.id === o.cur.id ? '' : ' dim';
     const last = (o.lastId === s.id ? `<circle class="pulse" cx="${s.x}" cy="${s.y}" r="5.2"/>` : '') + (s.z === 'KM' ? `<circle class="kr-ring" cx="${s.x}" cy="${s.y}" r="4.3"/>` : '');
     if (s.r === 'S') parts.push(`<g class="${dim}">${last}<circle class="dot-s" cx="${s.x}" cy="${s.y}" r="2.7"/></g>`);
     else if (s.r === 'M') parts.push(`<g class="${dim}">${last}<circle class="dot-m" cx="${s.x}" cy="${s.y}" r="2.5"/></g>`);
     else { const d = `M${s.x-2.2},${s.y-2.2}L${s.x+2.2},${s.y+2.2}M${s.x+2.2},${s.y-2.2}L${s.x-2.2},${s.y+2.2}`; parts.push(`<g class="dot-g${dim}">${last}<path class="u" d="${d}"/><path class="o" d="${d}"/></g>`); }
   }
   for (const z of AREAS){
-    if (o.mode === 'edit') break;
+    if (o.mode === 'edit' || o.mode === 'review') break;
     const [x, y] = ZLABEL[z], a = o.zs[z];
     if (o.mode === 'player' && !a.all) continue;
     if (o.mode === 'cap') parts.push(`<g class="zl" transform="translate(${x},${y})"><text class="a" y="-1">${ZONES[z].s}</text><text class="b" y="6">${a.s}/${a.n}</text></g>`);
     else parts.push(`<g class="zl" transform="translate(${x},${y})"><text class="a" y="-2">${ZONES[z].s}</text><text class="b" y="5">${a.s}/${a.n}</text><text class="c" y="11">${a.n ? a.p + ' %' : (a.m ? a.m + ' vorbei' : '')}</text></g>`);
   }
   const a7 = o.zs['7M'], ak = o.zs.KM;
-  if (o.mode !== 'edit' && (o.mode !== 'player' || a7.all)) parts.push(`<g class="zl left" transform="translate(7,77)"><text class="b">7m ${a7.s}/${a7.n}${heat && a7.n ? ' · ' + a7.p + ' %' : ''}</text></g>`);
-  if (o.mode !== 'edit' && (o.mode !== 'player' || ak.all)) parts.push(`<g class="zl right" transform="translate(-7,77)"><text class="b">${heat && ak.n ? ak.p + ' % · ' : ''}Kreis ${ak.s}/${ak.n}</text></g>`);
+  if (o.mode !== 'edit' && o.mode !== 'review' && (o.mode !== 'player' || a7.all)) parts.push(`<g class="zl left" transform="translate(7,77)"><text class="b">7m ${a7.s}/${a7.n}${heat && a7.n ? ' · ' + a7.p + ' %' : ''}</text></g>`);
+  if (o.mode !== 'edit' && o.mode !== 'review' && (o.mode !== 'player' || ak.all)) parts.push(`<g class="zl right" transform="translate(-7,77)"><text class="b">${heat && ak.n ? ak.p + ' % · ' : ''}Kreis ${ak.s}/${ak.n}</text></g>`);
   if ((o.mode === 'cap' || o.mode === 'edit') && o.sel && o.sel.x != null && o.selz !== '7M'){
     parts.push(`<g class="selmark" transform="translate(${f1(o.sel.x)},${f1(o.sel.y)})"><circle class="ring" r="5.5"/><circle class="core" r="2"/></g>`);
   }
+  if (o.mode === 'review' && o.cur && o.cur.z !== '7M') parts.push(`<g class="selmark" transform="translate(${f1(o.cur.x)},${f1(o.cur.y)})"><circle class="ring" r="5.5"/><circle class="core" r="2"/></g>`);
   parts.push('</svg>');
   return parts.join('');
 }
@@ -1223,10 +1229,10 @@ function newGameCard(p){
 
 function renderSheet(){
   if (S.edit && !shotRef(S.edit.gid, S.edit.id)){ closeSheet(); return; }
-  const mode = S.pic ? 'pic' : S.edit ? 'edit:' + S.edit.id : S.roster ? 'roster' : 'games';
+  const mode = S.pic ? 'pic' : S.edit ? 'edit:' + S.edit.id : S.roster ? 'roster' : S.rvMap ? 'rvmap' : 'games';
   const prev = sheet.querySelector('.sheet-body'), st = prev && sheet.dataset.mode === mode ? prev.scrollTop : 0;
   sheet.dataset.mode = mode;
-  sheet.innerHTML = S.pic ? picHTML() : S.edit ? editorHTML() : S.roster ? rosterSheetHTML() : gamesSheetHTML();
+  sheet.innerHTML = S.pic ? picHTML() : S.edit ? editorHTML() : S.roster ? rosterSheetHTML() : S.rvMap ? rvMapHTML() : gamesSheetHTML();
   const nb = sheet.querySelector('.sheet-body'); if (nb) nb.scrollTop = st;
 }
 function shotRef(gid, id){ const g = S.games[gid]; if (!g) return null; const s = g.shots.find(x => x.id === id); return s ? {g, s} : null; }
@@ -1290,6 +1296,7 @@ function gamesSheetHTML(){
         <p class="fine">Gilt für alle Spiele. Änderungen werden sofort gespeichert.</p>
       </section>
       ${alertsCardHTML()}
+      ${ghCardHTML()}
       <section class="card"><h3>Datensicherung</h3>
         <p class="fine" style="margin:0 0 10px">${backupHint()}</p>
         <div class="ed-row"><button class="btn" data-act="backup">Sicherung speichern</button><button class="btn" data-act="restore">Sicherung laden</button></div>
@@ -1304,8 +1311,8 @@ function gamesSheetHTML(){
 let toastT = null;
 function toast(html){ toastEl.innerHTML = html; toastEl.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { toastEl.hidden = true; }, 1600); }
 function showHint(){ const h = $('#hint'); if (!h) return; h.hidden = false; h.classList.remove('shake'); void h.offsetWidth; h.classList.add('shake'); clearTimeout(showHint.t); showHint.t = setTimeout(() => { h.hidden = true; }, 1500); }
-function openSheet(){ S.sheet = true; S.edit = null; S.pic = null; S.roster = false; S.confirmDel = null; S.restoreMsg = ''; sheet.dataset.mode = ''; renderSheet(); sheet.hidden = false; const b = sheet.querySelector('.sheet-head .btn'); if (b) b.focus(); }
-function closeSheet(){ S.sheet = false; S.edit = null; S.pic = null; S.roster = false; S.confirmDel = null; sheet.dataset.mode = ''; sheet.hidden = true; sheet.innerHTML = ''; }
+function openSheet(){ S.sheet = true; S.edit = null; S.pic = null; S.roster = false; S.rvMap = false; S.confirmDel = null; S.restoreMsg = ''; sheet.dataset.mode = ''; renderSheet(); sheet.hidden = false; const b = sheet.querySelector('.sheet-head .btn'); if (b) b.focus(); }
+function closeSheet(){ S.sheet = false; S.edit = null; S.pic = null; S.roster = false; S.rvMap = false; S.confirmDel = null; sheet.dataset.mode = ''; sheet.hidden = true; sheet.innerHTML = ''; }
 function openEditor(gid, id){
   const r = shotRef(gid, id); if (!r) return;
   S.edit = {gid, id, d: clone(r.s), del: false}; S.sheet = true; sheet.dataset.mode = '';
@@ -1348,7 +1355,7 @@ function saveEdit(){
 function deleteEdit(){
   const e = S.edit, r = e && shotRef(e.gid, e.id); if (!r){ closeSheet(); return; }
   if (!e.del){ e.del = true; renderSheet(); return; }
-  r.g.shots = r.g.shots.filter(x => x.id !== e.id);
+  r.g.shots = r.g.shots.filter(x => x.id !== e.id); (r.g.xs = r.g.xs || []).push(e.id);
   if (S.lastId === e.id) S.lastId = null;
   saveGame(r.g); closeSheet(); render();
   toast('Wurf gelöscht');
@@ -1437,6 +1444,7 @@ function backupHint(){
   const last = lsGet(K.backup, 0);
   const when = last ? `Letzte Sicherung: ${deDate(new Date(last).toISOString().slice(0, 10))}.` : 'Noch keine Sicherung gespeichert.';
   return IN_CLAUDE ? `Speichert alle Spiele und Torhüterinnen als Datei, zum Beispiel für die Web-App. ${when}`
+                   : ghOn() ? `Die Spiele werden über GitHub abgeglichen. Eine Sicherungsdatei ist zusätzlich möglich. ${when}`
                    : `Die Spiele liegen nur auf diesem Gerät. Nach jedem Spiel eine Sicherung speichern. ${when}`;
 }
 async function doBackup(){
@@ -1517,8 +1525,11 @@ document.addEventListener('click', e => {
   const g = cur(), a = el.dataset.act;
   keepAwake();
   if (a.startsWith('alert') && alertAction(a, el)) return;
+  if (a.startsWith('rv') && rvAction(a, el)) return;
   switch (a){
-    case 'roster': S.sheet = true; S.edit = null; S.pic = null; S.roster = true; S.confirmDel = null; sheet.dataset.mode = ''; renderSheet(); sheet.hidden = false; { const i = $('#padd-nr'); if (i && !g.roster.length) i.focus(); } break;
+    case 'ghsync': ghSync(true); break;
+    case 'ghoff': ghDisconnect(); break;
+    case 'roster': S.sheet = true; S.edit = null; S.pic = null; S.rvMap = false; S.roster = true; S.confirmDel = null; sheet.dataset.mode = ''; renderSheet(); sheet.hidden = false; { const i = $('#padd-nr'); if (i && !g.roster.length) i.focus(); } break;
     case 'pdel': if (g){ const n = +el.dataset.n; if (!g.shots.some(s => s.n === n)){ g.roster = g.roster.filter(x => x !== n); if (g.players) delete g.players[n]; if (S.sel.n === n) S.sel.n = null; saveGame(g); renderSheet(); renderMain(); } } break;
     case 'pcopy': if (g){ const src = S.games[el.dataset.id]; if (src){ let c = 0; for (const k in src.players){ if (!(g.players || {})[k]){ setPlayer(g, +k, src.players[k].ln, src.players[k].fn, true); c++; } } saveGame(g); renderSheet(); renderMain(); toast(`${c} Namen übernommen`); } } break;
     case 'sheet': openSheet(); break;
@@ -1574,11 +1585,12 @@ document.addEventListener('submit', e => {
   e.preventDefault();
   const t = f.dataset.form, g = cur();
   if (rosterSubmit(t, f)) return;
+  if (t === 'ghconnect'){ ghConnect(f.elements.repo.value, f.elements.token.value); return; }
   if (t === 'newgame'){
     const opp = f.elements.opp.value.trim(); if (!opp){ f.elements.opp.focus(); return; }
     const id = uid('g');
     const ng = {v:3, id, opp:opp.slice(0, 40), date:f.elements.date.value || todayISO(), roster:parseNums(f.elements.roster.value), half:1,
-      keeperId:S.settings.keepers[0] ? S.settings.keepers[0].id : null, shots:[], created:Date.now(), updated:Date.now(), example:false, players:{}};
+      keeperId:S.settings.keepers[0] ? S.settings.keepers[0].id : null, shots:[], created:Date.now(), updated:Date.now(), example:false, players:{}, xs:[]};
     S.games[id] = ng; S.currentId = id; S.sel = {}; S.undo = []; S.lastId = null; S.view = 'capture'; S.f = {h:'all', k:'all'}; S.scope = 'game'; S.pn = null; S.pz = null;
     saveGame(ng); closeSheet(); render();
     toast(`Spiel gegen ${esc(ng.opp)} angelegt`);
@@ -1599,7 +1611,7 @@ document.addEventListener('input', e => { if (e.target.closest && e.target.close
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.id === 'restore-file'){ if (el.files && el.files[0]) readBackupFile(el.files[0]); return; }
-  if (rosterChange(el) || alertsChange(el)) return;
+  if (rosterChange(el) || alertsChange(el) || rvChange(el)) return;
   if (!el.dataset || !el.dataset.kf) return;
   const k = S.settings.keepers.find(x => x.id === el.dataset.id); if (!k) return;
   if (el.dataset.kf === 'nr'){ const v = parseInt(el.value, 10); if (Number.isInteger(v) && v >= 0 && v <= 99) k.nr = v; else el.value = k.nr; }
@@ -1608,6 +1620,7 @@ document.addEventListener('change', e => {
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && S.sheet) closeSheet();
+  rvKey(e);
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('tr.tap')){ e.preventDefault(); e.target.click(); }
 });
 
@@ -1793,6 +1806,623 @@ function alertsChange(el){
   saveSettings(); renderBar(); renderMain();
   return true;
 }
+
+/* ================= Nachbereitung: a video clip for every shot ================= */
+// Clips are named after the shooter and her shot count, e.g. "Meier_3.mp4" = 3rd shot of the player called Meier.
+// Names come from the Kader (g.players); names missing there are tied to a number once and then added to the Kader.
+// A clip can also be set by hand (shot.clip = file name).
+// The video files stay on the computer: they are only read from the chosen folder, nothing is stored or uploaded.
+const RV_SAMPLE = null;                                           // draft only: bundled sample clips
+const VEXT = /\.(mp4|m4v|mov|webm)$/i;
+const STOPW = new Set(['wurf', 'wurfnr', 'shot', 'clip', 'nr', 'nummer', 'no', 'video', 'szene']);
+const nkey = s => String(s).toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
+  .normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
+const RVP = Object.assign({rate: 1, end: 'stop'}, lsGet('hbsa:v1:rv', {}));
+S.rv = {files: new Map(), urls: new Map(), folder: '', gid: null, auto: new Set(), cur: null, play: false, reveal: false,
+  f: {n: 'all', k: 'all', z: 'all', r: 'all', clip: false}, rate: [0.25, 0.5, 1].includes(RVP.rate) ? RVP.rate : 1, end: ['stop', 'loop', 'next'].includes(RVP.end) ? RVP.end : 'stop', M: null};
+const rvSave = () => lsSet('hbsa:v1:rv', {rate: S.rv.rate, end: S.rv.end});
+const PLAY = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 0l9 5-9 5z"/></svg>';
+
+function parseClip(file){
+  const base = file.replace(/\.[^.]+$/, '');
+  const toks = base.replace(/(\p{L})(\d)/gu, '$1 $2').replace(/(\d)(\p{L})/gu, '$1 $2').split(/[^\p{L}\d]+/u).filter(Boolean);
+  const isN = t => /^\d+$/.test(t), word = t => !isN(t) && !STOPW.has(nkey(t));
+  const words = toks.filter(word), nums = toks.filter(isN);
+  if (!words.length || !nums.length) return {file, ok: false, why: 'Name oder Wurfnummer fehlt im Dateinamen'};
+  const idx = +nums[nums.length - 1], wi = toks.findIndex(word);
+  const before = wi > 0 && isN(toks[wi - 1]) ? +toks[wi - 1] : null;    // "8_Meier_3": jersey number in front of the name
+  const nr = nums.length === 2 && before != null && before <= 99 ? before : null;
+  const name = words.map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
+  return {file, ok: idx > 0, why: idx > 0 ? '' : 'Wurfnummer 0 im Dateinamen', name, key: nkey(words.join('')), idx, nr};
+}
+function playerKeys(g){   // name keys from the Kader -> jersey number (last name alone only when it is unique)
+  const m = new Map(), ln = new Map();
+  for (const k in g.players){
+    const p = g.players[k], n = +k;
+    if (p.ln){ const lk = nkey(p.ln); ln.set(lk, ln.has(lk) ? null : n); }
+    if (p.ln && p.fn){ m.set(nkey(p.fn + p.ln), n); m.set(nkey(p.ln + p.fn), n); }
+    else if (p.fn) m.set(nkey(p.fn), n);
+  }
+  for (const [k, n] of ln) if (n != null && !m.has(k)) m.set(k, n);
+  return m;
+}
+function byNr(g){
+  const m = new Map();
+  for (const s of [...g.shots].sort((a, b) => a.t - b.t)) if (s.n != null){ if (!m.has(s.n)) m.set(s.n, []); m.get(s.n).push(s); }
+  return m;
+}
+function rvMatch(g){
+  const R = {link: new Map(), loose: [], noClip: [], names: [], pi: new Map(), ignored: []};
+  const nrs = byNr(g);
+  for (const [n, l] of nrs) l.forEach((s, i) => R.pi.set(s.id, {i: i + 1, of: l.length}));
+  if (S.rv.gid !== g.id || !S.rv.files.size){ R.noClip = g.shots.slice(); return R; }
+  const nameNr = playerKeys(g);
+  const taken = new Set();
+  // set by hand (kept with the game): a file, or "-" = this shot has no clip
+  for (const s of g.shots) if (s.clip && s.clip !== '-'){ const f = S.rv.files.get(s.clip.toLowerCase()); if (f && !taken.has(f.name)){ R.link.set(s.id, {f, manual: true}); taken.add(f.name); } }
+  const ign = new Set((g.cx || []).map(n => n.toLowerCase()));
+  const parsed = [...S.rv.files.values()].sort((a, b) => a.name.localeCompare(b.name, 'de', {numeric: true})).map(f => Object.assign(parseClip(f.name), {f}));
+  const skipped = new Map();                               // ignored clips per name: later numbers move down
+  for (const c of parsed) if (c.ok && ign.has(c.f.name.toLowerCase())){ if (!skipped.has(c.key)) skipped.set(c.key, []); skipped.get(c.key).push(c.idx); }
+  for (const c of parsed){
+    if (ign.has(c.f.name.toLowerCase())){ R.ignored.push(c); continue; }
+    if (taken.has(c.f.name)) continue;
+    if (!c.ok){ R.loose.push({c, why: c.why}); continue; }
+    const nr = c.nr != null ? c.nr : nameNr.get(c.key);
+    if (nr == null){ R.loose.push({c, why: `„${c.name}“ ist noch keiner Rückennummer zugeordnet`}); continue; }
+    const l = (nrs.get(nr) || []).filter(s => s.clip !== '-');            // shots marked "kein Clip" are not counted
+    const k = c.idx - (skipped.get(c.key) || []).filter(i => i < c.idx).length, s = l[k - 1];
+    if (!s){ R.loose.push({c, why: l.length ? `#${nr} hat nur ${l.length} Würfe mit Clip` : `#${nr} hat keine Würfe in diesem Spiel`}); continue; }
+    if (R.link.has(s.id) || s.clip){ R.loose.push({c, why: `Wurf ${(R.pi.get(s.id) || {}).i || k} von #${nr} hat schon einen Clip`}); continue; }
+    R.link.set(s.id, {f: c.f, manual: false}); taken.add(c.f.name);
+  }
+  R.noClip = [...g.shots].sort((a, b) => a.t - b.t).filter(s => !R.link.has(s.id));
+  const nm = new Map();
+  for (const c of parsed){
+    if (!c.ok || ign.has(c.f.name.toLowerCase())) continue;
+    const e = nm.get(c.key) || {key: c.key, name: c.name, clips: 0, nr: c.nr != null ? c.nr : nameNr.has(c.key) ? nameNr.get(c.key) : null, fromFile: c.nr != null, kader: c.nr == null && nameNr.has(c.key)};
+    e.clips++; nm.set(c.key, e);
+  }
+  R.names = [...nm.values()].map(e => Object.assign(e, {shots: e.nr != null ? (nrs.get(e.nr) || []).filter(s => s.clip !== '-').length : 0}));
+  return R;
+}
+// names without a jersey number: take the one free number whose shot count equals the clip count
+function rvAutoNames(g){
+  const M = rvMatch(g), nrs = byNr(g), mapped = new Set(Object.keys(g.players).filter(k => g.players[k].ln).map(Number));
+  const open = M.names.filter(e => e.nr == null);
+  let free = [...nrs.keys()].filter(n => !mapped.has(n)), changed = false;
+  for (const e of open){
+    const cand = free.filter(n => nrs.get(n).length === e.clips);
+    if (cand.length === 1 && !open.some(o => o !== e && o.clips === e.clips)){ setPlayer(g, cand[0], e.name, '', true); S.rv.auto.add(e.key); free = free.filter(n => n !== cand[0]); changed = true; }
+  }
+  if (changed) saveGame(g);
+}
+const FSA = typeof window.showDirectoryPicker === 'function';
+const FDB = 'hbsa:v1:folders';
+function fdb(){ return new Promise((res, rej) => { if (!window.indexedDB) return rej(new Error('no indexedDB')); const q = indexedDB.open(FDB, 1); q.onupgradeneeded = () => q.result.createObjectStore('h'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); }); }
+async function fdbGet(k){ try { const db = await fdb(); return await new Promise((res, rej) => { const q = db.transaction('h').objectStore('h').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => rej(q.error); }); } catch (e){ return null; } }
+async function fdbSet(k, v){ try { const db = await fdb(); await new Promise((res, rej) => { const t = db.transaction('h', 'readwrite'), st = t.objectStore('h'); if (v == null) st.delete(k); else st.put(v, k); t.oncomplete = res; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); }); return true; } catch (e){ return false; } }
+async function readDir(dir, depth){
+  const out = [];
+  for await (const h of dir.values()){
+    if (h.kind === 'file'){ if (VEXT.test(h.name)) out.push(await h.getFile()); }
+    else if (h.kind === 'directory' && depth < 2) out.push(...await readDir(h, depth + 1));
+  }
+  return out;
+}
+async function openHandle(h, ask){   // ask: the user clicked, so the browser may show its permission question
+  const g = cur(); if (!g) return false;
+  try {
+    let p = h.queryPermission ? await h.queryPermission({mode: 'read'}) : 'granted';
+    if (p !== 'granted' && ask && h.requestPermission) p = await h.requestPermission({mode: 'read'});
+    if (p !== 'granted'){ S.rv.saved = h; renderMain(); return false; }
+    const files = await readDir(h, 0);
+    if (cur() !== g) return false;
+    S.rv.saved = h; rvSetFiles(files, h.name);
+    await fdbSet(g.id, h);
+    return true;
+  } catch (e){
+    S.rv.saved = null; fdbSet(g.id, null); renderMain();
+    toast('Ordner nicht mehr gefunden – bitte neu wählen');
+    return false;
+  }
+}
+async function pickDir(){
+  let h;
+  try { h = await window.showDirectoryPicker({id: 'wurfbild-clips', mode: 'read'}); }
+  catch (e){ if (e && e.name === 'AbortError') return; const i = $('#rv-dir'); if (i){ i.value = ''; i.click(); } return; }   // not allowed here: plain folder choice
+  await openHandle(h, true);
+}
+function rvCheckSaved(g){   // once per game: a folder chosen earlier opens by itself, or with one click
+  if (!FSA || S.rv.checked === g.id) return;
+  S.rv.checked = g.id; S.rv.saved = null;
+  fdbGet(g.id).then(h => {
+    if (!h || cur() !== g || (S.rv.gid === g.id && S.rv.files.size)) return;
+    S.rv.saved = h;
+    (h.queryPermission ? h.queryPermission({mode: 'read'}) : Promise.resolve('prompt')).then(p => { if (p === 'granted') openHandle(h, false); else renderMain(); }, () => renderMain());
+  });
+}
+function rvSetFiles(list, label){
+  const v = $('#rv-vid'); if (v){ v.pause(); v.removeAttribute('src'); v.dataset.src = ''; v.load(); }   // let go of the old file before it is released
+  for (const u of S.rv.urls.values()) URL.revokeObjectURL(u);
+  S.rv.urls.clear(); S.rv.files = new Map(); S.rv.auto = new Set();
+  for (const f of list) if (VEXT.test(f.name)) S.rv.files.set(f.name.toLowerCase(), f.url ? {name: f.name, url: f.url} : {name: f.name, file: f});
+  const g = cur(); S.rv.gid = g ? g.id : null; S.rv.folder = label || '';
+  if (!S.rv.files.size){ toast('Keine Videodateien gefunden (mp4, mov, m4v, webm)'); renderMain(); return; }
+  if (g) rvAutoNames(g);
+  S.rv.play = false; renderMain();
+  const M = S.rv.M; toast(`${S.rv.files.size} Clips geladen · ${M ? M.link.size : 0} Würfen zugeordnet`);
+}
+function clipURL(f){
+  if (f.url) return f.url;
+  let u = S.rv.urls.get(f.name);
+  if (!u){ u = URL.createObjectURL(f.file); S.rv.urls.set(f.name, u); }
+  return u;
+}
+async function filesFromDrop(dt){
+  const entries = dt.items ? [...dt.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean) : [];
+  if (!entries.length) return {files: [...(dt.files || [])], label: ''};
+  const out = []; let label = '';
+  const readAll = dir => new Promise(res => { const r = dir.createReader(), acc = []; const step = () => r.readEntries(es => { if (!es.length) return res(acc); acc.push(...es); step(); }, () => res(acc)); step(); });
+  const walk = async (e, d) => {
+    if (e.isFile) await new Promise(r => e.file(f => { out.push(f); r(); }, () => r()));
+    else if (e.isDirectory && d < 3){ if (!label) label = e.name; for (const c of await readAll(e)) await walk(c, d + 1); }
+  };
+  for (const e of entries) await walk(e, 0);
+  return {files: out, label};
+}
+
+const who = (g, s) => pShort(g, s.n);
+const where = s => s.gz != null ? cellName(s.gz) : s.oz != null ? OZN[s.oz] : 'ohne Torzone';
+const clock = t => { if (!t) return ''; const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0') + ' Uhr'; };
+function rvList(g, M){
+  const f = S.rv.f;
+  return [...g.shots].sort((a, b) => a.t - b.t).filter(s => (f.n === 'all' || String(s.n) === f.n) && (f.k === 'all' || s.k === f.k)
+    && (f.z === 'all' || s.z === f.z) && (f.r === 'all' || s.r === f.r) && (!f.clip || M.link.has(s.id)));
+}
+function reviewSkeleton(g){
+  return `<div class="rev" data-gid="${esc(g.id)}">
+    <section class="rv-side">
+      <div class="card rv-clips" id="rv-clips"></div>
+      <div class="card rv-list"><div id="rv-filt"></div><div class="rv-rows" id="rv-rows" data-scroll="rv" role="listbox" aria-label="Würfe"></div></div>
+    </section>
+    <section class="rv-main card">
+      <div class="rv-head" id="rv-head"></div>
+      <div class="rv-vbox"><video id="rv-vid" controls playsinline preload="auto"></video><div class="rv-empty" id="rv-vmsg" hidden></div></div>
+      <div class="rv-ctrl" id="rv-ctrl"></div>
+    </section>
+    <section class="rv-info" id="rv-info"></section>
+    <input type="file" id="rv-dir" webkitdirectory multiple hidden>
+    <input type="file" id="rv-files" accept="video/*,.mp4,.m4v,.mov,.webm" multiple hidden>
+  </div>`;
+}
+function renderReview(g){
+  let root = main.querySelector('.rev');
+  if (!root || root.dataset.gid !== g.id){
+    main.innerHTML = reviewSkeleton(g);
+    const v = $('#rv-vid');
+    v.addEventListener('ended', () => { if (S.rv.end === 'next') rvStep(1, true); });
+    v.addEventListener('loadedmetadata', () => { v.playbackRate = S.rv.rate; });
+    v.addEventListener('error', () => { if (!v.getAttribute('src')) return; const m = $('#rv-vmsg'); m.dataset.err = v.dataset.src; m.hidden = false; m.innerHTML = '<b>Clip lässt sich nicht abspielen</b><span>Das Videoformat wird von diesem Browser nicht unterstützt. Am sichersten: Clips als MP4 (H.264) exportieren.</span>'; });
+  }
+  if (S.rv.gid && S.rv.gid !== g.id){ S.rv.files = new Map(); S.rv.gid = null; }
+  rvCheckSaved(g);
+  const M = rvMatch(g); S.rv.M = M;
+  const list = rvList(g, M);
+  if (!list.some(s => s.id === S.rv.cur)) S.rv.cur = list.length ? list[0].id : null;
+  const s = g.shots.find(x => x.id === S.rv.cur) || null;
+  $('#rv-clips').innerHTML = rvClipsHTML(g, M);
+  $('#rv-filt').innerHTML = rvFiltHTML(g, M, list);
+  $('#rv-rows').innerHTML = rvRowsHTML(g, M, list);
+  $('#rv-head').innerHTML = s ? rvHeadHTML(g, M, s) : '<div class="rv-t"><h2>Nachbereitung</h2><span class="rv-sub">Kein Wurf in dieser Auswahl</span></div>';
+  $('#rv-ctrl').innerHTML = rvCtrlHTML(list, s);
+  $('#rv-info').innerHTML = s ? rvInfoHTML(g, s) : '';
+  rvVideo(M, s);
+  if (S.rv.reveal){ S.rv.reveal = false; const r = main.querySelector('.rv-row.on'); if (r) r.scrollIntoView({block: 'nearest'}); }
+}
+const keepNote = () => FSA ? 'Chrome und Edge merken sich den Ordner für dieses Spiel.' : 'In diesem Browser wählst du den Ordner nach jedem Neustart neu. Chrome oder Edge merken ihn sich.';
+function rvClipsHTML(g, M){
+  const n = S.rv.gid === g.id ? S.rv.files.size : 0;
+  if (!n && S.rv.saved) return `<div class="hrow"><h3>Clips</h3></div>
+    <p class="muted">Ordner „${esc(S.rv.saved.name)}“ ist für dieses Spiel gemerkt.</p>
+    <div class="rv-btns"><button class="btn primary" data-act="rvreopen">Ordner öffnen</button><button class="btn ghost" data-act="rvdir">Anderer Ordner</button></div>
+    <p class="fine">Der Browser fragt einmal nach der Erlaubnis, den Ordner zu lesen. Deine Korrekturen sind mit dem Spiel gespeichert.</p>`;
+  if (!n) return `<div class="hrow"><h3>Clips</h3></div>
+    <p class="muted">Ordner mit den Clips dieses Spiels wählen. Die Videos bleiben auf deinem Rechner, nichts wird hochgeladen.</p>
+    <div class="rv-btns"><button class="btn primary" data-act="rvdir">Ordner wählen</button><button class="btn ghost" data-act="rvfiles">Dateien wählen</button></div>
+    ${RV_SAMPLE ? '<button class="btn wide" data-act="rvdemo">Beispiel-Clips laden</button>' : ''}
+    <p class="fine">Oder den Ordner hierher ziehen. „Meier_3.mp4“ heißt: 3. Wurf der Spielerin Meier. ${keepNote()}</p>`;
+  const tot = g.shots.length, k = M.link.size, warn = [];
+  if (M.loose.length) warn.push(`${M.loose.length} ${M.loose.length === 1 ? 'Clip' : 'Clips'} ohne Wurf`);
+  const au = M.names.filter(e => S.rv.auto.has(e.key)).length;
+  if (au) warn.push(`${au} ${au === 1 ? 'Name' : 'Namen'} automatisch zugeordnet`);
+  if (M.names.some(e => e.nr == null)) warn.push('Namen ohne Rückennummer');
+  return `<div class="hrow"><h3>Clips</h3><button class="linkbtn" data-act="rvdir">Anderer Ordner</button></div>
+    <div class="rv-folder"><b>${esc(S.rv.folder || 'Ausgewählte Dateien')}</b><span>${n} Clips</span></div>
+    <div class="rv-meter" role="img" aria-label="${k} von ${tot} Würfen mit Clip"><span style="width:${tot ? Math.round(100 * k / tot) : 0}%"></span></div>
+    <p class="rv-stat"><b>${k}</b> von ${tot} Würfen mit Clip${M.noClip.length ? ` · ${M.noClip.length} ohne` : ''}</p>
+    ${warn.length ? `<p class="rv-warn">${warn.join(' · ')}</p>` : ''}
+    <button class="btn ${warn.length || M.noClip.length ? 'primary' : 'ghost'} wide" data-act="rvmap">Zuordnung prüfen</button>
+    <p class="fine" style="margin:8px 0 0">${S.rv.saved && S.rv.saved.name === S.rv.folder ? 'Ordner für dieses Spiel gemerkt. ' : ''}Korrekturen werden mit dem Spiel gespeichert.</p>`;
+}
+function rvFiltHTML(g, M, list){
+  const f = S.rv.f, nrs = byNr(g);
+  const opt = (v, l, c) => `<option value="${esc(v)}"${String(c) === String(v) ? ' selected' : ''}>${esc(l)}</option>`;
+  const ks = S.settings.keepers.filter(k => g.shots.some(s => s.k === k.id));
+  return `<div class="rv-fr">
+      <label>Werferin<select data-rvf="n">${opt('all', 'Alle', f.n)}${[...nrs.keys()].sort((a, b) => a - b).map(n => opt(n, `${pShort(g, n)} (${nrs.get(n).length})`, f.n)).join('')}</select></label>
+      <label>Torfrau<select data-rvf="k">${opt('all', 'Alle', f.k)}${ks.map(k => opt(k.id, kShort(k), f.k)).join('')}</select></label>
+      <label>Position<select data-rvf="z">${opt('all', 'Alle', f.z)}${ZORDER.filter(z => g.shots.some(s => s.z === z)).map(z => opt(z, ZONES[z].name, f.z)).join('')}</select></label>
+    </div>
+    <div class="seg rv-rseg" role="group" aria-label="Ergebnis">${[['all', 'Alle'], ['G', 'Tore'], ['S', 'Gehalten'], ['M', 'Vorbei']].map(([v, l]) => `<button class="${f.r === v ? 'on' : ''}" data-act="rvr" data-v="${v}" aria-pressed="${f.r === v}">${l}</button>`).join('')}</div>
+    <div class="rv-cnt"><span>${list.length} ${list.length === 1 ? 'Wurf' : 'Würfe'}</span>${S.rv.files.size ? `<label><input type="checkbox" data-rvf="clip"${f.clip ? ' checked' : ''}> nur mit Clip</label>` : ''}</div>`;
+}
+function rvRowsHTML(g, M, list){
+  if (!list.length) return '<p class="muted" style="padding:8px">Keine Würfe für diese Filter.</p>';
+  const all = [...g.shots].sort((a, b) => a.t - b.t), no = new Map(all.map((s, i) => [s.id, i + 1]));
+  let h = 0;
+  return list.map(s => {
+    const sep = s.h !== h ? (h = s.h, `<div class="rv-sep">${s.h}. Halbzeit</div>`) : '';
+    const l = M.link.get(s.id), pi = M.pi.get(s.id), on = s.id === S.rv.cur;
+    return `${sep}<button class="rv-row${on ? ' on' : ''}" data-act="rvsel" data-id="${esc(s.id)}" role="option" aria-selected="${on}">
+      <span class="rv-no">${no.get(s.id)}</span><span class="rd ${s.r}" title="${RES[s.r]}"></span>
+      <span class="rv-who"><b>${esc(who(g, s))}</b><small>${pi ? `Wurf ${pi.i}/${pi.of} · ` : ''}${ZONES[s.z].s} · ${esc(where(s))}</small></span>
+      ${l ? `<span class="rv-c ok" title="Clip: ${esc(l.f.name)}">${PLAY}</span>` : S.rv.files.size ? '<span class="rv-c">kein Clip</span>' : ''}</button>`;
+  }).join('');
+}
+function rvHeadHTML(g, M, s){
+  const pi = M.pi.get(s.id), l = M.link.get(s.id);
+  const meta = [where(s), s.h + '. Halbzeit', 'Torfrau ' + kLabel(s.k), s.gs && 'Gegenstoß', s.ev && '1vs1', s.sh && 'Schlag-Hüftwurf', clock(s.t)].filter(Boolean);
+  return `<div class="rv-t"><h2>${esc(pFull(g, s.n))}</h2><span class="rv-sub">${pi ? `Wurf ${pi.i} von ${pi.of} · ` : ''}${ZONES[s.z].name}</span></div>
+    <span class="rv-res ${s.r}">${RES[s.r]}</span>
+    <div class="rv-meta">${meta.map(t => `<span>${esc(t)}</span>`).join('')}</div>
+    ${rvClipCtl(g, M, s)}`;
+}
+function rvClipCtl(g, M, s){
+  if (!S.rv.files.size || S.rv.gid !== g.id) return '';
+  const l = M.link.get(s.id), cur = s.clip || '', owner = new Map();
+  for (const [sid, x] of M.link) owner.set(x.f.name, sid);
+  const label = sid => { const o = g.shots.find(x => x.id === sid), pi = M.pi.get(sid); return o ? `${pShort(g, o.n)}${pi ? ' Wurf ' + pi.i : ''}` : ''; };
+  const files = [...S.rv.files.values()].map(f => f.name).sort((a, b) => a.localeCompare(b, 'de', {numeric: true}));
+  const opt = (v, t) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(t)}</option>`;
+  return `<div class="rv-clipsel"><label for="rvc-sel">Clip</label><select id="rvc-sel" data-rvc="${esc(s.id)}">
+      ${opt('', l && !l.manual ? 'Automatisch: ' + l.f.name : 'Automatisch (keiner gefunden)')}
+      ${opt('-', 'Kein Clip – beim Zählen überspringen')}
+      ${files.map(n => { const o = owner.get(n); return opt(n, n + (o && o !== s.id ? ' · jetzt bei ' + label(o) : '')); }).join('')}
+    </select>${cur ? `<span class="rv-hand">${cur === '-' ? 'ohne Clip, von Hand' : 'von Hand gewählt'}</span>` : ''}</div>`;
+}
+function rvCtrlHTML(list, s){
+  const i = s ? list.findIndex(x => x.id === s.id) : -1;
+  return `<div class="rv-nav"><button class="btn ghost" data-act="rvstep" data-d="-1"${i > 0 ? '' : ' disabled'}>‹ Vorheriger</button><button class="btn ghost" data-act="rvreplay">Von vorn</button><button class="btn primary" data-act="rvstep" data-d="1"${i >= 0 && i < list.length - 1 ? '' : ' disabled'}>Nächster ›</button></div>
+    <div class="seg" role="group" aria-label="Tempo">${[[0.25, '¼×'], [0.5, '½×'], [1, '1×']].map(([v, l]) => `<button class="${S.rv.rate === v ? 'on' : ''}" data-act="rvrate" data-v="${v}" aria-pressed="${S.rv.rate === v}">${l}</button>`).join('')}</div>
+    <div class="seg" role="group" aria-label="Am Clip-Ende">${[['stop', 'Stopp'], ['loop', 'Schleife'], ['next', 'Weiter']].map(([v, l]) => `<button class="${S.rv.end === v ? 'on' : ''}" data-act="rvend" data-v="${v}" aria-pressed="${S.rv.end === v}">${l}</button>`).join('')}</div>
+    <p class="rv-keys">Tasten: <kbd>↑</kbd> <kbd>↓</kbd> Wurf · <kbd>Leertaste</kbd> Start/Pause · <kbd>←</kbd> <kbd>→</kbd> 2 s · <kbd>,</kbd> <kbd>.</kbd> Einzelbild · <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> Tempo · <kbd>R</kbd> von vorn</p>`;
+}
+function rvInfoHTML(g, s){
+  const her = s.n != null ? g.shots.filter(x => x.n === s.n) : [s];
+  const goal = s.gz != null || s.oz != null ? figHTML('rv-goal', {view: 'werf', side: sideOf(s.z), shots: [s]}, 'rvg') : '<p class="muted">Für diesen Wurf ist keine Torzone erfasst.</p>';
+  return `<div class="card rv-fig"><h3>Abwurfposition</h3><div class="court-box">${courtSVG({id: 'court-rev', shots: her, mode: 'review', zs: zoneStats([]), cur: s})}</div>
+      <p class="fine">${her.length > 1 ? `Blass: ihre ${her.length - 1} anderen Würfe` : ZONES[s.z].name}</p></div>
+    <div class="card rv-fig"><h3>Aus Sicht der Werferin</h3>${goal}<p class="fine">${esc(where(s))} · ${RES[s.r]}</p></div>`;
+}
+function rvVideo(M, s){
+  const v = $('#rv-vid'), msg = $('#rv-vmsg'); if (!v) return;
+  const l = s && M.link.get(s.id), url = l ? clipURL(l.f) : '';
+  if (v.dataset.src !== url){
+    v.dataset.src = url;
+    if (url){ v.src = url; v.load(); } else { v.pause(); v.removeAttribute('src'); v.load(); }
+  }
+  v.hidden = !url; v.loop = S.rv.end === 'loop'; v.defaultPlaybackRate = S.rv.rate; v.playbackRate = S.rv.rate;
+  if (url){ if (msg.dataset.err !== url){ msg.hidden = true; delete msg.dataset.err; } }
+  else {
+    msg.hidden = false;
+    msg.innerHTML = !S.rv.files.size && S.rv.saved
+      ? `<b>Ordner „${esc(S.rv.saved.name)}“</b><span>Für dieses Spiel gemerkt. Ein Klick, dann sind alle Clips wieder da – mit deinen Korrekturen.</span><div class="rv-btns"><button class="btn" data-act="rvreopen">Ordner öffnen</button></div>`
+      : !S.rv.files.size
+      ? `<b>Clips verknüpfen</b><span>Wähle den Ordner mit den Clips dieses Spiels. Die Zuordnung zu den Würfen passiert automatisch über die Dateinamen.</span><div class="rv-btns"><button class="btn" data-act="rvdir">Ordner wählen</button>${RV_SAMPLE ? '<button class="btn ghost" data-act="rvdemo">Beispiel-Clips laden</button>' : ''}</div>`
+      : s && s.clip === '-' ? `<b>Ohne Clip</b><span>Für diesen Wurf hast du „Kein Clip“ gewählt. Ändern kannst du das oben bei „Clip“.</span>`
+      : s ? `<b>Kein Clip für diesen Wurf</b><span>Im Ordner gibt es keine Datei, die zu ${esc(who(cur(), s))} passt. Wähle oben bei „Clip“ die richtige Datei.</span><button class="btn" data-act="rvmap">Zuordnung prüfen</button>` : '';
+  }
+  if (url && S.rv.play){ S.rv.play = false; const p = v.play(); if (p && p.catch) p.catch(() => {}); }
+}
+function rvStep(d, auto){
+  const g = cur(); if (!g) return;
+  const M = S.rv.M || rvMatch(g), list = rvList(g, M);
+  let i = list.findIndex(s => s.id === S.rv.cur);
+  for (let j = i + d; j >= 0 && j < list.length; j += d){ if (!auto || M.link.has(list[j].id)){ i = j; break; } if (auto && j === list.length - 1) return; }
+  if (!list[i] || list[i].id === S.rv.cur) return;
+  S.rv.cur = list[i].id; S.rv.play = true; S.rv.reveal = true; renderMain();
+}
+function rvMapHTML(){
+  const g = cur(); if (!g) return '';
+  const M = rvMatch(g), nrs = byNr(g), all = [...g.shots].sort((a, b) => a.t - b.t);
+  const opt = (v, l, c) => `<option value="${esc(v)}"${String(c) === String(v) ? ' selected' : ''}>${esc(l)}</option>`;
+  const nums = [...nrs.keys()].sort((a, b) => a - b);
+  const rows = M.names.map(e => {
+    const st = e.nr == null ? '<span class="rv-bad">offen</span>' : e.clips === e.shots ? `<span class="rv-ok">passt</span>${S.rv.auto.has(e.key) ? '<span class="rv-auto">automatisch · bitte prüfen</span>' : ''}`
+      : `<span class="rv-bad">${e.clips} ${e.clips === 1 ? 'Clip' : 'Clips'}, ${e.shots} ${e.shots === 1 ? 'Wurf' : 'Würfe'}</span>${S.rv.auto.has(e.key) ? '<span class="rv-auto">automatisch</span>' : ''}`;
+    const sel = e.fromFile ? `#${e.nr} <span class="muted">(aus dem Dateinamen)</span>`
+      : e.kader ? `${esc(pFull(g, e.nr))} <span class="muted">(Kader)</span>`
+      : `<select data-rvn="${esc(e.key)}" data-name="${esc(e.name)}" aria-label="Rückennummer für ${esc(e.name)}">${opt('', '– Nummer wählen –', e.nr == null ? '' : e.nr)}${nums.map(n => opt(n, `#${n} · ${nrs.get(n).length} ${nrs.get(n).length === 1 ? 'Wurf' : 'Würfe'}${g.players[n] && g.players[n].ln ? ' · im Kader ' + g.players[n].ln : ''}`, e.nr == null ? '' : e.nr)).join('')}</select>`;
+    return `<tr><td><b>${esc(e.name)}</b></td><td class="rv-n">${e.clips}</td><td>${sel}</td><td>${st}</td></tr>`;
+  }).join('');
+  const shotOpt = all.map(s => { const pi = M.pi.get(s.id), l = M.link.get(s.id); return opt(s.id, `${who(g, s)}${pi ? ' · Wurf ' + pi.i : ''} · ${ZONES[s.z].s} · ${RES[s.r]}${l ? ' (hat Clip)' : ''}`, ''); }).join('');
+  const manual = g.shots.filter(s => s.clip).sort((a, b) => a.t - b.t);
+  return `<div class="scrim" data-act="closesheet"></div>
+  <aside class="sheet wide" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <div class="sheet-head"><div><h2 id="sheet-title">Zuordnung prüfen</h2><div class="sub">${esc(S.rv.folder || 'Clips')} · ${M.link.size} von ${g.shots.length} Würfen mit Clip</div></div><button class="btn primary" data-act="closesheet">Fertig</button></div>
+    <div class="sheet-body">
+      <section class="card"><h3>Namen aus den Dateinamen</h3>
+        <p class="fine" style="margin:0 0 8px">„Meier_3.mp4“ ist der 3. Wurf von Meier, gezählt in der Reihenfolge der Erfassung. Die Namen kommen aus dem Kader. Fehlt ein Name dort, wählst du hier die Nummer – der Name wird dann in den Kader übernommen. <button class="linkbtn" data-act="roster">Kader bearbeiten</button></p>
+        ${M.names.length ? `<table class="rv-tbl"><thead><tr><th>Name</th><th class="rv-n">Clips</th><th>Rückennummer</th><th>Stand</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="muted">In den Dateinamen wurde kein Name mit Wurfnummer erkannt.</p>'}
+      </section>
+      ${M.loose.length ? `<section class="card"><h3>Clips ohne Wurf (${M.loose.length})</h3><ul class="rv-loose">${M.loose.map(({c, why}) => `<li><div><b>${esc(c.f.name)}</b><small>${esc(why)}</small></div><select data-rva="${esc(c.f.name)}" aria-label="Wurf für ${esc(c.f.name)} wählen"><option value="">Wurf von Hand zuordnen …</option><option value="__ign">Gehört zu keinem Wurf – ignorieren</option>${shotOpt}</select></li>`).join('')}</ul></section>` : ''}
+      ${M.ignored.length ? `<section class="card"><h3>Ignorierte Clips (${M.ignored.length})</h3><ul class="rv-noclip">${M.ignored.map(c => `<li><span>${esc(c.f.name)}</span><button class="linkbtn" data-act="rvunign" data-f="${esc(c.f.name)}">wieder berücksichtigen</button></li>`).join('')}</ul><p class="fine">Spätere Clips derselben Spielerin rücken dafür eine Nummer nach vorn.</p></section>` : ''}
+      ${M.noClip.length ? `<section class="card"><h3>Würfe ohne Clip (${M.noClip.length})</h3><ul class="rv-noclip">${M.noClip.map(s => { const pi = M.pi.get(s.id); return `<li><span class="rd ${s.r}"></span>${esc(who(g, s))}${pi ? ` · Wurf ${pi.i} von ${pi.of}` : ''} · ${ZONES[s.z].name} · ${RES[s.r]}</li>`; }).join('')}</ul></section>` : ''}
+      ${manual.length ? `<section class="card"><h3>Von Hand korrigiert (${manual.length})</h3><ul class="rv-noclip">${manual.map(s => { const pi = M.pi.get(s.id); return `<li><span class="rd ${s.r}"></span><span>${esc(who(g, s))}${pi ? ` · Wurf ${pi.i}` : ''}: <b>${s.clip === '-' ? 'kein Clip' : esc(s.clip)}</b></span><button class="linkbtn" data-act="rvunset" data-id="${esc(s.id)}">auf automatisch</button></li>`; }).join('')}</ul>
+        <p class="fine">Diese Korrekturen sind mit dem Spiel gespeichert und gelten auch nach einem Neustart.</p><button class="btn ghost" data-act="rvclr">Alle auf automatisch zurücksetzen</button></section>` : ''}
+    </div>
+  </aside>`;
+}
+function rvChange(el){
+  const g = cur(); if (!g) return false;
+  if (el.dataset.rvf){ const k = el.dataset.rvf; S.rv.f[k] = k === 'clip' ? el.checked : el.value; renderMain(); return true; }
+  if (el.dataset.rvn != null){
+    const key = el.dataset.rvn, name = el.dataset.name;
+    if (el.value !== '') setPlayer(g, +el.value, name, '', true);
+    S.rv.auto.delete(key); saveGame(g); renderSheet(); renderMain(); return true;
+  }
+  if (el.dataset.rvc != null){   // clip of the shot in the head
+    const s = g.shots.find(x => x.id === el.dataset.rvc); if (!s) return true;
+    const v = el.value;
+    if (!v) delete s.clip;
+    else { if (v !== '-') for (const x of g.shots) if (x !== s && x.clip && x.clip.toLowerCase() === v.toLowerCase()) delete x.clip; s.clip = v; }
+    if (v && v !== '-' && g.cx) g.cx = g.cx.filter(n => n.toLowerCase() !== v.toLowerCase());
+    saveGame(g); renderMain(); toast(!v ? 'Clip wieder automatisch' : v === '-' ? 'Ohne Clip – gespeichert' : 'Clip gespeichert'); return true;
+  }
+  if (el.dataset.rva != null && el.value === '__ign'){
+    g.cx = [...new Set([...(g.cx || []), el.dataset.rva])]; saveGame(g); renderSheet(); renderMain(); toast('Clip wird ignoriert'); return true;
+  }
+  if (el.dataset.rva != null){
+    const s = g.shots.find(x => x.id === el.value); if (!s) return true;
+    for (const x of g.shots) if (x.clip && x.clip.toLowerCase() === el.dataset.rva.toLowerCase()) delete x.clip;
+    s.clip = el.dataset.rva; saveGame(g); renderSheet(); renderMain(); toast('Clip zugeordnet'); return true;
+  }
+  if (el.id === 'rv-dir' || el.id === 'rv-files'){
+    const fl = [...(el.files || [])]; if (!fl.length) return true;
+    const rel = fl[0].webkitRelativePath || ''; rvSetFiles(fl, rel ? rel.split('/')[0] : fl.length + ' ausgewählte Dateien'); el.value = ''; return true;
+  }
+  return false;
+}
+function rvAction(a, el){
+  const g = cur();
+  switch (a){
+    case 'rvdir': if (FSA) pickDir(); else { const i = $('#rv-dir'); if (i){ i.value = ''; i.click(); } } return true;
+    case 'rvreopen': if (S.rv.saved) openHandle(S.rv.saved, true); return true;
+    case 'rvfiles': { const i = $('#rv-files'); if (i){ i.value = ''; i.click(); } return true; }
+    case 'rvdemo': if (RV_SAMPLE) rvSetFiles(RV_SAMPLE.map(n => ({name: n, url: 'clips/' + encodeURIComponent(n)})), 'Beispiel-Clips HC Musterstadt'); return true;
+    case 'rvsel': S.rv.cur = el.dataset.id; S.rv.play = true; renderMain(); return true;
+    case 'rvstep': rvStep(+el.dataset.d); return true;
+    case 'rvreplay': { const v = $('#rv-vid'); if (v && v.getAttribute('src')){ v.currentTime = 0; const p = v.play(); if (p && p.catch) p.catch(() => {}); } return true; }
+    case 'rvrate': S.rv.rate = +el.dataset.v; rvSave(); renderMain(); return true;
+    case 'rvend': S.rv.end = el.dataset.v; rvSave(); renderMain(); return true;
+    case 'rvr': S.rv.f.r = el.dataset.v; renderMain(); return true;
+    case 'rvmap': S.sheet = true; S.edit = null; S.pic = null; S.roster = false; S.rvMap = true; sheet.dataset.mode = ''; renderSheet(); sheet.hidden = false; return true;
+    case 'rvclr': if (g){ for (const s of g.shots) delete s.clip; saveGame(g); renderSheet(); renderMain(); } return true;
+    case 'rvunset': if (g){ const s = g.shots.find(x => x.id === el.dataset.id); if (s){ delete s.clip; saveGame(g); renderSheet(); renderMain(); } } return true;
+    case 'rvunign': if (g){ g.cx = (g.cx || []).filter(n => n !== el.dataset.f); saveGame(g); renderSheet(); renderMain(); } return true;
+  }
+  return false;
+}
+function rvKey(e){
+  if (S.view !== 'review' || S.sheet || !cur()) return;
+  const t = e.target, v = $('#rv-vid');
+  if (t.closest && t.closest('input,select,textarea')) return;
+  const onVideo = t === v, has = v && v.getAttribute('src');
+  const k = e.key;
+  if (k === 'ArrowDown' || k === 'ArrowUp'){ e.preventDefault(); rvStep(k === 'ArrowDown' ? 1 : -1); }
+  else if (k === ' ' && has && !onVideo){ e.preventDefault(); if (v.paused){ const p = v.play(); if (p && p.catch) p.catch(() => {}); } else v.pause(); }
+  else if ((k === 'ArrowLeft' || k === 'ArrowRight') && has && !onVideo){ e.preventDefault(); v.currentTime = Math.max(0, v.currentTime + (k === 'ArrowRight' ? 2 : -2)); }
+  else if ((k === ',' || k === '.') && has){ e.preventDefault(); v.pause(); v.currentTime = Math.max(0, v.currentTime + (k === '.' ? 1 : -1) / 25); }
+  else if ((k === 'r' || k === 'R') && has && !e.metaKey && !e.ctrlKey){ v.currentTime = 0; const p = v.play(); if (p && p.catch) p.catch(() => {}); }
+  else if (['1', '2', '3'].includes(k) && !e.metaKey && !e.ctrlKey){ S.rv.rate = [0.25, 0.5, 1][+k - 1]; rvSave(); renderMain(); }
+}
+document.addEventListener('dragover', e => { if (S.view === 'review' && !S.sheet && e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files')){ e.preventDefault(); const r = main.querySelector('.rev'); if (r) r.classList.add('rv-drop'); } });
+document.addEventListener('dragleave', e => { if (e.target === document.documentElement || !e.relatedTarget){ const r = main.querySelector('.rev'); if (r) r.classList.remove('rv-drop'); } });
+document.addEventListener('drop', e => {
+  const r = main.querySelector('.rev'); if (r) r.classList.remove('rv-drop');
+  if (S.view !== 'review' || S.sheet || !e.dataTransfer) return;
+  e.preventDefault();
+  const it = [...(e.dataTransfer.items || [])].find(i => i.kind === 'file');
+  const hp = FSA && it && it.getAsFileSystemHandle ? it.getAsFileSystemHandle().catch(() => null) : Promise.resolve(null);
+  const fp = filesFromDrop(e.dataTransfer);                 // both read the drop right away, while it is still there
+  hp.then(h => { if (h && h.kind === 'directory') openHandle(h, true); else fp.then(({files, label}) => { if (files.length) rvSetFiles(files, label || files.length + ' Dateien'); }); });
+});
+
+/* ================= Synchronisierung über GitHub (privates Daten-Repository) ================= */
+// Every game is one JSON file (games/<id>.json), plus team.json (Torhüterinnen, Hinweise) and deleted.json.
+// The access key stays on this device only and is sent to api.github.com only. Two versions of a game are merged:
+// shots of both (deleted ones stay deleted), names of both, everything else from the newer version.
+const GH_BASE = '';                                         // test build: 'test/'
+const GH_DEFAULT_REPO = 'SuRRi8/Wurfbild-Daten';
+const GHK = {cfg: 'hbsa:v1:gh', st: 'hbsa:v1:ghstate'};
+const ghFresh = () => ({sha: {}, pushed: {}, dd: {}, last: 0, err: ''});
+let GH = Object.assign({repo: GH_DEFAULT_REPO, token: ''}, lsGet(GHK.cfg, {}));
+let GHS = Object.assign(ghFresh(), lsGet(GHK.st, {}));
+let ghBusy = false, ghAgain = false, ghTimer = null;
+const ghOn = () => !IN_CLAUDE && !!(GH.token && GH.repo);
+const ghKeep = () => lsSet(GHK.st, GHS);
+Object.assign(SYNC_TEXT, {'gh-ok': 'Mit GitHub abgeglichen', 'gh-run': 'Gleicht mit GitHub ab …', 'gh-wait': 'Änderungen warten auf den Abgleich',
+  'gh-off': 'Offline – Abgleich folgt, sobald Internet da ist', 'gh-err': 'Abgleich gestoppt – siehe Spiele & Team'});
+const b64e = s => { const b = new TextEncoder().encode(s); let bin = ''; for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(bin); };
+const b64d = s => new TextDecoder().decode(Uint8Array.from(atob(String(s).replace(/\s/g, '')), c => c.charCodeAt(0)));
+function GhError(status, msg){ const e = new Error(msg || ''); e.status = status; return e; }
+async function ghReq(method, path, body){
+  let r;
+  try {
+    r = await fetch(`https://api.github.com/repos/${GH.repo}${path}`, {method, cache: 'no-store',
+      headers: Object.assign({Authorization: 'Bearer ' + GH.token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}, body ? {'Content-Type': 'application/json'} : {}),
+      body: body ? JSON.stringify(body) : undefined});
+  } catch (e){ throw GhError(0); }
+  if (r.status === 404 && method === 'GET') return null;
+  if (!r.ok){ let m = ''; try { m = (await r.json()).message || ''; } catch (e){} throw GhError(r.status, m); }
+  return r.status === 204 ? {} : r.json();
+}
+const ghPath = p => '/contents/' + (GH_BASE + p).split('/').map(encodeURIComponent).join('/');
+async function ghGet(p){ const r = await ghReq('GET', ghPath(p)); if (!r || Array.isArray(r)) return null; let data = null; try { data = JSON.parse(b64d(r.content || '')); } catch (e){} return {sha: r.sha, data}; }
+async function ghPut(p, data, sha, msg){
+  const r = await ghReq('PUT', ghPath(p), Object.assign({message: msg, content: b64e(JSON.stringify(data, null, 1) + '\n')}, sha ? {sha} : {}));
+  return r && r.content ? r.content.sha : null;
+}
+function ghErrText(e){
+  if (e.status === 0) return 'Keine Internetverbindung – der Abgleich wird nachgeholt.';
+  if (e.status === 401) return 'Zugangsschlüssel ungültig oder abgelaufen. Bitte „Trennen“ und einen neuen Schlüssel eintragen.';
+  if (e.status === 403 && /rate limit/i.test(e.message)) return 'GitHub-Limit erreicht – der Abgleich wird später wiederholt.';
+  if (e.status === 403) return 'Kein Schreibzugriff: Der Schlüssel braucht „Contents: Read and write“ für dieses Repository.';
+  if (e.status === 404) return 'Repository nicht gefunden. Name prüfen und ob der Schlüssel Zugriff darauf hat.';
+  if (e.status === -1) return e.message;
+  return `GitHub meldet einen Fehler (${e.status}${e.message ? ': ' + e.message : ''}).`;
+}
+// two versions of one game: shots of both (without deleted ones), names of both, everything else from the newer one
+function mergeGame(a, b){
+  const [n, o] = a.updated >= b.updated ? [a, b] : [b, a];
+  const xs = [...new Set([...(o.xs || []), ...(n.xs || [])])].slice(-500), gone = new Set(xs), byId = new Map();
+  for (const s of o.shots) if (!gone.has(s.id)) byId.set(s.id, s);
+  for (const s of n.shots) if (!gone.has(s.id)){ const old = byId.get(s.id); byId.set(s.id, old && old.clip && !s.clip ? Object.assign({}, s, {clip: old.clip}) : s); }   // a clip chosen on one device is kept
+  const m = clone(n);
+  m.shots = [...byId.values()].sort((x, y) => x.t - y.t);
+  m.xs = xs; m.roster = [...new Set([...o.roster, ...n.roster])].sort((x, y) => x - y);
+  m.cx = [...new Set([...(o.cx || []), ...(n.cx || [])])];
+  m.players = Object.assign({}, o.players || {}, n.players || {});
+  return normGame(m);
+}
+const canon = g => { const c = normGame(g); c.updated = 0; c.shots = c.shots.slice().sort((x, y) => x.t - y.t || (x.id < y.id ? -1 : 1)); c.xs = c.xs.slice().sort(); return JSON.stringify(c); };
+// local l and remote r of the same game -> what to keep here; 'push' when GitHub lacks something
+function reconcile(l, r){
+  const m = mergeGame(l, r), cm = canon(m);
+  if (cm === canon(r)) return {g: r.updated >= l.updated || cm !== canon(l) ? r : l, push: false};
+  if (cm === canon(l)) return {g: l, push: true};
+  m.updated = Date.now(); return {g: m, push: true};
+}
+function ghState(st){ setSync(st); const el = document.getElementById('ghstat'); if (el) el.innerHTML = ghStatHTML(); }
+function ghSoon(ms){ if (!ghOn()) return; clearTimeout(ghTimer); ghTimer = setTimeout(() => ghSync(false), ms == null ? 3000 : ms); }
+async function ghSync(manual){
+  if (!ghOn()) return;
+  if (ghBusy){ ghAgain = true; return; }
+  if (!navigator.onLine){ ghState('gh-off'); if (manual) toast('Offline – der Abgleich folgt, sobald Internet da ist'); return; }
+  ghBusy = true; ghState('gh-run');
+  let changed = false;
+  const took = id => { const g = S.games[id]; return g && !g.example; };
+  try {
+    // 1) deleted games: shared list, a game edited after its deletion comes back
+    const df = await ghGet('deleted.json');
+    const dels = df && df.data && typeof df.data === 'object' ? df.data : {};
+    let delDirty = false;
+    if (!GHS.dd) GHS.dd = {};
+    for (const id of tomb) if (!dels[id] && !GHS.dd[id]){ dels[id] = Date.now(); GHS.dd[id] = 1; delDirty = true; }   // each deletion is passed on once
+    for (const id in dels){
+      const g = S.games[id];
+      if (g && g.updated > dels[id]){ delete dels[id]; delDirty = true; }
+      else if (g){ delete S.games[id]; tomb.add(id); changed = true; }
+    }
+    // 2) games on GitHub: fetch what changed since the last look
+    const list = await ghReq('GET', ghPath('games'));
+    const remote = new Map((Array.isArray(list) ? list : []).filter(f => f.type === 'file' && /\.json$/.test(f.name)).map(f => [f.name.slice(0, -5), f.sha]));
+    for (const [id, sha] of remote){
+      if (dels[id]){ await ghReq('DELETE', ghPath(`games/${id}.json`), {message: 'Spiel gelöscht', sha}); delete GHS.sha[id]; delete GHS.pushed[id]; remote.delete(id); continue; }
+      if (GHS.sha[id] === sha && S.games[id]) continue;
+      const f = await ghGet(`games/${id}.json`); const rg = f && normGame(f.data);
+      if (!rg) continue;
+      GHS.sha[id] = f.sha;
+      const l = S.games[id];
+      if (!l){ S.games[id] = rg; GHS.pushed[id] = rg.updated; tomb.delete(id); changed = true; continue; }
+      const k = reconcile(l, rg);
+      if (k.g !== l){ S.games[id] = k.g; changed = true; }
+      if (k.push) delete GHS.pushed[id]; else GHS.pushed[id] = k.g.updated;
+    }
+    // 3) games changed here: upload
+    for (const id of Object.keys(S.games)){
+      if (!took(id)) continue;
+      const g = S.games[id], upd = g.updated, snap = clone(g);
+      if (GHS.pushed[id] === upd && remote.has(id)) continue;
+      const p = `games/${id}.json`, msg = `vs. ${g.opp} · ${deDate(g.date)}`;
+      try { GHS.sha[id] = await ghPut(p, snap, remote.has(id) ? GHS.sha[id] || remote.get(id) : undefined, msg); }
+      catch (e){
+        if (e.status !== 409 && e.status !== 422) throw e;
+        const f = await ghGet(p), rg = f && normGame(f.data);     // changed elsewhere in the meantime: put both together
+        const k = rg ? reconcile(S.games[id] || snap, rg) : {g: snap, push: true};
+        if (k.g !== S.games[id]){ S.games[id] = k.g; changed = true; }
+        if (!k.push){ GHS.sha[id] = f.sha; GHS.pushed[id] = k.g.updated; remote.set(id, f.sha); continue; }
+        GHS.sha[id] = await ghPut(p, clone(k.g), f ? f.sha : undefined, msg);
+        GHS.pushed[id] = k.g.updated; remote.set(id, GHS.sha[id]); continue;
+      }
+      GHS.pushed[id] = upd; remote.set(id, GHS.sha[id]);
+    }
+    if (delDirty) await ghPut('deleted.json', dels, df ? df.sha : undefined, 'Gelöschte Spiele');
+    // 4) team: Torhüterinnen and hint settings
+    const tf = await ghGet('team.json'), rt = tf && tf.data && normSettings(tf.data);
+    if (rt && rt.updated > S.settings.updated){ S.settings = rt; lsSet(K.settings, S.settings); changed = true; }
+    else if (S.settings.updated && (!rt || S.settings.updated > rt.updated)) await ghPut('team.json', clone(S.settings), tf ? tf.sha : undefined, 'Team');
+    GHS.last = Date.now(); GHS.err = '';
+    ghKeep(); ghState('gh-ok');
+    if (manual) toast('Mit GitHub abgeglichen');
+  } catch (e){
+    GHS.err = ghErrText(e); ghKeep(); ghState(e.status === 0 ? 'gh-off' : 'gh-err');
+    if (manual) toast(esc(GHS.err));
+  } finally {
+    if (changed){ lsSet(K.tomb, [...tomb]); ensureCurrent(); persistLocal(); render(); }
+    ghBusy = false;
+    if (ghAgain){ ghAgain = false; ghSoon(1500); }
+  }
+}
+async function ghConnect(repo, token){
+  repo = String(repo || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+  token = String(token || '').trim();
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)){ toast('Repository als „Konto/Name“ angeben'); return; }
+  if (!token){ toast('Zugangsschlüssel einfügen'); return; }
+  const old = GH; GH = {repo, token};
+  try {
+    const r = await ghReq('GET', '');
+    if (!r) throw GhError(404);
+    if (!r.private) throw GhError(-1, 'Dieses Repository ist öffentlich. Für die Spieldaten bitte ein privates Repository verwenden.');
+  } catch (e){ GH = old; GHS.err = ghErrText(e); ghKeep(); renderSheet(); return; }
+  lsSet(GHK.cfg, GH); GHS = ghFresh(); ghKeep();
+  renderSheet(); toast('Verbunden mit ' + esc(repo));
+  ghSync(true);
+}
+function ghDisconnect(){
+  GH = {repo: GH.repo, token: ''}; lsSet(GHK.cfg, GH); GHS = ghFresh(); ghKeep();
+  setSync(LOCAL_STATE); renderSheet(); toast('Abgleich getrennt – die Spiele bleiben auf diesem Gerät');
+}
+function ghStatHTML(){
+  const st = S.sync && S.sync.startsWith('gh-') ? S.sync : 'gh-wait';
+  const d = GHS.last ? new Date(GHS.last) : null;
+  const when = d ? (d.toDateString() === new Date().toDateString() ? hhmm(GHS.last) : d.toLocaleDateString('de-DE') + ', ' + hhmm(GHS.last)) : '';
+  return `<span class="sdot ${st}"></span><span><b>${esc(SYNC_TEXT[st])}</b>${when ? `<small>Letzter Abgleich ${esc(when)}</small>` : ''}${GHS.err && st === 'gh-err' ? `<small class="err">${esc(GHS.err)}</small>` : ''}</span>`;
+}
+function ghCardHTML(){
+  if (IN_CLAUDE) return '';
+  const url = 'https://github.com/settings/personal-access-tokens/new?name=' + encodeURIComponent('Wurfbild Sync') + '&description=' + encodeURIComponent('Handball Scoring App: Spiele zwischen iPad und Laptop abgleichen') + '&expires_in=366&contents=write';
+  if (!ghOn()) return `<section class="card" id="ghcard"><h3>Abgleich über GitHub</h3>
+      <p class="fine" style="margin:0 0 8px">Gleicht die Spiele automatisch zwischen iPad und Laptop ab, sobald Internet da ist. Die Spiele liegen dann zusätzlich als Dateien in deinem privaten Repository. Clips werden nicht übertragen.</p>
+      <form class="ghform" data-form="ghconnect">
+        <label>Repository<input id="gh-repo" name="repo" value="${esc(GH.repo || GH_DEFAULT_REPO)}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Konto/Repository"></label>
+        <label>Zugangsschlüssel<input id="gh-token" name="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>
+        <button class="btn primary" type="submit">Verbinden</button>
+      </form>
+      ${GHS.err ? `<p class="ghmsg">${esc(GHS.err)}</p>` : ''}
+      <p class="fine">Noch kein Schlüssel? <a href="${url}" target="_blank" rel="noopener">Schlüssel bei GitHub erstellen</a> und dort unter „Repository access“ nur das Daten-Repository wählen. Der Schlüssel bleibt nur auf diesem Gerät.</p>
+    </section>`;
+  return `<section class="card" id="ghcard"><h3>Abgleich über GitHub</h3>
+      <div class="ghstat" id="ghstat">${ghStatHTML()}</div>
+      <div class="ed-row"><button class="btn" data-act="ghsync">Jetzt abgleichen</button><button class="btn ghost" data-act="ghoff">Trennen</button></div>
+      <p class="fine">${esc(GH.repo)}${GH_BASE ? ` · Ordner ${esc(GH_BASE)}` : ''}. Abgleich beim Öffnen der App, nach jeder Änderung und sobald wieder Internet da ist. „Trennen“ löscht nur den Schlüssel auf diesem Gerät, die Spiele bleiben.</p>
+    </section>`;
+}
+addEventListener('online', () => ghSoon(500));
+addEventListener('offline', () => { if (ghOn()) ghState('gh-off'); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') ghSoon(400); });
+setInterval(() => { if (ghOn() && document.visibilityState === 'visible' && navigator.onLine && !ghBusy) ghSync(false); }, 90000);
 
 /* ================= boot ================= */
 S.settings = normSettings(lsGet(K.settings, null)) || clone(DEFAULT_SETTINGS);

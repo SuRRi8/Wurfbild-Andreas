@@ -4,9 +4,14 @@ Torwart-Statistik fürs iPad. Pro Wurf erfasst du die Abwurfposition auf dem Fel
 
 Die App ist eine reine Web-App ohne Server. Sie läuft auf GitHub Pages, lässt sich auf dem iPad zum Home-Bildschirm hinzufügen und funktioniert danach auch offline.
 
-## Neu in Version 1.4
+## Neu in Version 1.5
 
-- **1.4.1:** Korrektur: Bei einem neu angelegten Spiel ließen sich bis zum nächsten App-Start weder der Kader füllen noch „Spiele & Team“ öffnen.
+- **Nachbereitung (am Laptop):** Neuer Bereich neben Erfassen und Auswertung. Du wählst den Ordner mit den Clips eines Spiels, und die App ordnet sie automatisch den Würfen zu. „Meier_3.mp4“ ist der 3. Wurf von Meier, die Namen kommen aus dem Kader. Du kannst nach Werferin, Torhüterin, Position und Ergebnis filtern. Die Clips spielst du in ¼×, ½× oder 1× ab, auf Wunsch in Schleife oder automatisch weiter zum nächsten Wurf. Mit Tasten: ↑ ↓ wechselt den Wurf, die Leertaste startet und pausiert, Komma und Punkt gehen ein Einzelbild weiter oder zurück. Die Videos bleiben auf dem Rechner, nichts wird hochgeladen.
+- **Clip-Ordner merken:** In Chrome und Edge merkt sich die App den Ordner für jedes Spiel. Nach einem Neustart öffnet er sich von selbst oder mit einem Klick auf „Ordner öffnen“. Safari und Firefox können das nicht, dort wählst du den Ordner nach einem Neustart neu.
+- **Zuordnung korrigieren:** Stimmt ein Clip nicht, wählst du über dem Video bei „Clip“ die richtige Datei oder „Kein Clip – beim Zählen überspringen“. Dann rücken die späteren Clips dieser Spielerin einen Wurf weiter. Ein überzähliger Clip lässt sich unter „Zuordnung prüfen“ ignorieren. Alle Korrekturen werden mit dem Spiel gespeichert und abgeglichen, und dort kannst du sie auch wieder zurücknehmen.
+- **Abgleich über GitHub:** Die Spiele werden automatisch zwischen iPad und Laptop abgeglichen, sobald Internet da ist. Sie liegen dann als Dateien in einem privaten Repository. Haben beide Geräte dasselbe Spiel geändert, bleiben beide Änderungen erhalten. Die Einrichtung findest du unter Spiele & Team → „Abgleich über GitHub“: Repository und Zugangsschlüssel eintragen. Der Schlüssel bleibt nur auf dem jeweiligen Gerät.
+
+## Neu in Version 1.4
 
 - **Kader der Gegnerinnen:** Zu jeder Rückennummer lassen sich Nachname und Vorname eintragen. Den Kader öffnest du beim Erfassen über „Kader“ (neben „+ Nr.“) oder unter Spiele & Team → Aktuelles Spiel → „Kader bearbeiten“. Spielerinnen kannst du einzeln eintragen oder als Liste einfügen, eine Zeile pro Spielerin: „8 Meier Anna“, „8 Meier, Anna“ oder aus Excel kopiert. Bei einem Rückspiel übernimmst du den Kader aus dem früheren Spiel. Die Namen erscheinen beim Erfassen, unter „Pro Spielerin“, im Bild-Export und als Spalte „Name“ im Excel- und CSV-Export.
 - **Hinweis bei Torserien gegen eine Torhüterin:** Beim 6. Tor in Folge ohne Parade erscheint ein roter Hinweis mit dem Zeitpunkt ihrer letzten Parade. Ein Knopf wechselt direkt zur anderen Torhüterin.
@@ -93,6 +98,8 @@ Die Web-App startet leer. Bisherige Spiele holst du mit einer Sicherungsdatei he
 
 Spiele, die du noch in der Claude-Version erfasst, holst du genauso: dort unter Spiele & Team → Datensicherung → **Sicherung speichern**, dann in der Web-App laden. Doppelte Spiele entstehen nicht. Ein vorhandenes Spiel wird nur ersetzt, wenn die Sicherung eine neuere Fassung enthält.
 
+Spiele aus der Testversion (https://surri8.github.io/Wurfbild-Test/) holst du genauso: dort **Sicherung speichern**, hier **Sicherung laden**. Die Testversion gleicht in einen eigenen Ordner `test/` ab, ihre Spiele erscheinen in der App deshalb nicht von selbst.
+
 ## Im Alltag
 
 **Datensicherung:** Löschst du das App-Symbol vom Home-Bildschirm, sind die Spiele weg. Speichere deshalb nach jedem Spiel eine Sicherung: Spielname ▾ → Datensicherung → **Sicherung speichern** → im Teilen-Fenster **In Dateien sichern**, am besten in iCloud Drive. Die App zeigt das Datum der letzten Sicherung an.
@@ -101,7 +108,7 @@ Spiele, die du noch in der Claude-Version erfasst, holst du genauso: dort unter 
 
 **Adresse beibehalten:** Die Spiele hängen an der Adresse der App. Benenne das Repository und deinen GitHub-Namen deshalb nicht um. Sonst startet die App leer und du musst die letzte Sicherung laden.
 
-**Datenschutz:** Die App lädt nichts von fremden Servern, auch keine Schriften oder Statistik-Dienste. Spieldaten verlassen das iPad nur, wenn du selbst eine Sicherung oder einen CSV-Export teilst.
+**Datenschutz:** Die App lädt nichts von fremden Servern, auch keine Schriften oder Statistik-Dienste. Spieldaten verlassen das Gerät nur, wenn du selbst eine Sicherung oder einen CSV-Export teilst, oder wenn du den Abgleich über GitHub einrichtest. Dann gehen sie nur in dein eigenes privates Repository. Videos werden nie hochgeladen.
 
 ## Wenn etwas nicht klappt
 

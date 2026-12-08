@@ -1,4 +1,4 @@
-/* Handball Scoring App 1.4.1 */
+/* Handball Scoring App 1.5.0 */
 /* Layout: one-screen match console. Court on the left is the input surface (tap = throw position),
    a control rail on the right holds shooter, goal zone and the result buttons. Stacks on phones. */
 :root{
@@ -551,3 +551,126 @@ td .go{color:var(--ink-3);font-size:13px}
 /* top bar: keeper names + streak marks stay on one row on smaller iPads */
 @media (max-width:1200px){ .game-btn{max-width:200px} .seg button{padding:0 9px} }
 @media (max-width:1100px){ .game-btn{max-width:175px} .seg button .kn{max-width:6.5em} .score b{font-size:25px} }
+/* ---------- Nachbereitung (laptop): list | video | position + goal ---------- */
+.rev{display:grid;gap:12px 14px;height:100%;min-height:0;grid-template-rows:minmax(0,1fr);
+  grid-template-columns:minmax(290px,330px) minmax(0,1fr) minmax(240px,280px);grid-template-areas:"side main info"}
+.rv-side{grid-area:side;display:flex;flex-direction:column;gap:12px;min-height:0}
+.rv-main{grid-area:main;display:flex;flex-direction:column;gap:10px;min-height:0}
+.rv-info{grid-area:info;display:flex;flex-direction:column;gap:12px;min-height:0;overflow:auto}
+.rv-clips p{margin:0 0 8px}
+.rv-btns{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 8px}
+.rv-folder{display:flex;justify-content:space-between;gap:8px;align-items:baseline;font-size:14px}
+.rv-folder b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rv-folder span{color:var(--ink-3);font-size:13px;flex:none}
+.rv-meter{height:6px;border-radius:3px;background:var(--surface-2);margin:8px 0 6px;overflow:hidden}
+.rv-meter span{display:block;height:100%;background:var(--save)}
+.rv-stat{font-size:14px;color:var(--ink-2)}
+.rv-stat b{color:var(--ink)}
+.rv-warn{font-size:13px;font-weight:700;color:var(--ink);background:var(--accent-soft);border-left:3px solid var(--accent);border-radius:6px;padding:6px 9px}
+.btn.wide{width:100%}
+.rv-list{flex:1;min-height:0;display:flex;flex-direction:column;padding:12px 10px 6px}
+.rv-fr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:0 2px 8px}
+.rv-fr label{display:flex;flex-direction:column;gap:3px;font-size:11px;font-weight:700;color:var(--ink-3);text-transform:uppercase;letter-spacing:.06em}
+.rv-fr select{font:600 13.5px var(--f-ui);min-height:36px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink);padding:0 6px;width:100%}
+.rv-rseg{width:100%;margin:0 0 6px}
+.rv-rseg button{flex:1;justify-content:center;min-height:34px;padding:0 6px;font-size:13.5px}
+.rv-cnt{font-size:12px;color:var(--ink-3);margin:0 4px 6px;display:flex;justify-content:space-between;gap:6px}
+.rv-cnt label{display:inline-flex;align-items:center;gap:5px;cursor:pointer;text-transform:none}
+.rv-rows{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:3px;padding:2px}
+.rv-sep{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--ink-3);padding:8px 6px 3px}
+.rv-row{display:flex;align-items:center;gap:9px;width:100%;text-align:left;border:1px solid transparent;background:transparent;border-radius:9px;padding:6px 8px;min-height:46px}
+.rv-row:hover{background:var(--surface-2)}
+.rv-row.on{background:var(--accent-soft);border-color:var(--accent)}
+.rv-row .rv-no{width:20px;flex:none;font:600 12px var(--f-ui);color:var(--ink-3);text-align:right}
+.rv-who{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.rv-who b{font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rv-who small{font-size:12px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rv-c{flex:none;font-size:11.5px;font-weight:700;color:var(--ink-3)}
+.rv-c.ok{width:26px;height:26px;border-radius:50%;background:var(--ink);display:grid;place-items:center}
+.rv-c.ok svg{width:10px;height:10px;fill:var(--surface);margin-left:2px}
+.rv-head{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:6px 12px}
+.rv-t h2{font:700 30px/1 var(--f-display);letter-spacing:.01em}
+.rv-t .rv-sub{display:block;font-size:14px;color:var(--ink-2);margin-top:4px}
+.rv-res{font:700 18px/1 var(--f-display);text-transform:uppercase;letter-spacing:.05em;padding:7px 10px 5px;border-radius:8px;color:var(--on-solid)}
+.rv-res.G{background:var(--goal)}.rv-res.S{background:var(--save)}.rv-res.M{background:var(--ink-3)}
+.rv-meta{flex-basis:100%;display:flex;flex-wrap:wrap;gap:5px}
+.rv-meta span{font-size:12.5px;font-weight:600;padding:3px 8px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);color:var(--ink-2)}
+.rv-meta .rv-file{background:transparent;border-style:dashed;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rv-vbox{position:relative;flex:1;min-height:200px;background:#05090b;border-radius:10px;overflow:hidden}
+.rv-vbox video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+.rv-empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;color:#d5e2e8;font-size:15px}
+.rv-empty b{font:700 24px/1.1 var(--f-display);color:#fff}
+.rv-empty .btn{background:#e8eef1;color:#0f1b21;border-color:#e8eef1}
+.rv-empty .btn.ghost{background:transparent;color:#e8eef1;border-color:#5d7380}
+.rv-ctrl{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.rv-nav{display:flex;gap:6px}
+.rv-ctrl .btn{min-height:38px;padding:0 12px}
+.rv-ctrl .seg button{min-height:32px;padding:0 9px}
+.rv-keys{flex-basis:100%;margin:0;font-size:12px;color:var(--ink-3)}
+.rv-keys kbd{font:600 11px var(--f-ui);border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--surface-2);color:var(--ink-2)}
+.rv-fig h3{margin-bottom:8px}
+.rv-fig .court-box{aspect-ratio:212/162}
+.fig3d.rvg{height:clamp(170px,26vh,240px)}
+.rv-fig .fine{margin:6px 0 0}
+.rv-drop{outline:3px dashed var(--accent);outline-offset:-3px}
+.rv-tbl{width:100%;border-collapse:collapse;font-size:14px}
+.rv-tbl th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--ink-3);padding:4px 6px}
+.rv-tbl td{padding:6px;border-top:1px solid var(--line);vertical-align:middle}
+.rv-tbl .rv-n{text-align:right;width:56px;padding-right:14px}
+.rv-tbl select,.rv-loose select{font:600 14px var(--f-ui);min-height:38px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink);padding:0 6px;max-width:100%}
+.rv-ok{color:var(--save);font-weight:700}.rv-bad{color:var(--goal);font-weight:700}.rv-auto{color:var(--ink);background:var(--accent-soft);border-radius:6px;padding:1px 6px;font-size:12px;font-weight:700;margin-left:4px}
+.rv-loose,.rv-noclip{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.rv-loose li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:10px;align-items:center}
+.rv-loose li small{display:block;color:var(--ink-3);font-size:12.5px;margin-top:2px}
+.rv-noclip li{font-size:14px;display:flex;gap:8px;align-items:center}
+@media (max-width:1239px){
+  .rev{grid-template-columns:minmax(270px,310px) minmax(0,1fr);grid-template-areas:"side main" "side info";grid-template-rows:minmax(0,1fr) auto}
+  .rv-info{flex-direction:row;overflow:visible}.rv-info > *{flex:1;min-width:0}
+  .rv-fig{padding:10px 12px}.rv-fig h3{margin-bottom:6px}.rv-fig .fine{display:none}
+  .rv-fig .court-box{height:150px;aspect-ratio:auto}
+  .fig3d.rvg{height:150px}
+}
+@media (max-height:760px) and (min-width:760px){
+  .rv-keys{display:none}
+  .rv-vbox{min-height:150px}
+  .rv-meter{display:none}
+  .rv-clips{padding:12px}
+  .rv-t h2{font-size:26px}
+}
+@media (max-width:759px), (max-height:539px){
+  .rev{grid-template-columns:minmax(0,1fr);grid-template-areas:"main" "info" "side";grid-template-rows:auto;height:auto}
+  .rv-vbox{flex:none;aspect-ratio:16/9;min-height:0}
+  .rv-info{flex-direction:column}
+  .rv-list{max-height:none}.rv-rows{max-height:60vh}
+  .rv-loose li{grid-template-columns:minmax(0,1fr)}
+}
+/* top bar with three views: stays on one row on iPads down to 1024 px */
+@media (max-width:1200px){
+  .bar{gap:8px}
+  .game-btn{max-width:185px}
+  .seg button{padding:0 8px}
+  .bar .seg[role="tablist"] button{font-size:13.5px}
+  .score b{font-size:25px}
+}
+@media (max-width:1100px){ .seg button .kn{max-width:6.5em} .game-btn{max-width:170px} .bar .seg[role="tablist"] button{padding:0 7px} }
+@media (max-width:1050px){ .game-btn{max-width:158px} }
+.rv-meta{flex:1 1 auto;flex-basis:auto}
+.rv-clipsel{flex:1 1 300px;min-width:0;display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:var(--ink-3)}
+.rv-clipsel select{font:600 14px var(--f-ui);min-height:34px;border-radius:8px;border:1px solid var(--line);background:var(--surface-2);color:var(--ink);padding:0 8px;min-width:0;width:100%;flex:1 1 auto}
+.rv-hand{white-space:nowrap;flex:none;font-size:12px;font-weight:700;color:var(--ink);background:var(--accent-soft);border-radius:6px;padding:2px 7px}
+.rv-noclip li .linkbtn{margin-left:auto}
+/* ---------- Abgleich über GitHub ---------- */
+.sdot.gh-ok{background:var(--save)}
+.sdot.gh-run,.sdot.gh-wait{background:var(--accent)}
+.sdot.gh-off{background:var(--ink-3)}
+.sdot.gh-err{background:var(--goal)}
+.ghform{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:end}
+.ghform label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:700;color:var(--ink-3);text-transform:uppercase;letter-spacing:.06em}
+.ghform input{font:500 16px var(--f-ui);min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);color:var(--ink);padding:0 10px;width:100%;text-transform:none;letter-spacing:0}
+.ghmsg{margin:8px 0 0;font-size:14px;font-weight:600;color:var(--goal)}
+.ghstat{display:flex;align-items:flex-start;gap:10px;margin:2px 0 10px;font-size:15px}
+.ghstat .sdot{margin-top:6px}
+.ghstat small{display:block;font-size:13px;color:var(--ink-3);margin-top:2px}
+.ghstat small.err{color:var(--goal);font-weight:600}
+#ghcard a{color:inherit;font-weight:700}
+@media (max-width:759px){ .ghform{grid-template-columns:minmax(0,1fr)} }
